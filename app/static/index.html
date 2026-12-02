@@ -142,6 +142,13 @@
   .sz b { font-variant-numeric: tabular-nums; }
   .sz .why { color: var(--muted); font-size: 12px; }
   .sz.skip { color: var(--muted); }
+  .rbadge { font-size: 11px; font-weight: 700; letter-spacing: .05em; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+  .rbadge.buy_now { background: var(--up); color: #fff; } .rbadge.wait { background: var(--warn-bg); color: var(--warn); }
+  .rbadge.none { background: var(--chip); color: var(--muted); font-weight: 600; }
+  tr.pdetail > td { text-align: left; white-space: normal; background: var(--bg); }
+  .pd { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; font-size: 14px; padding: 6px 4px; }
+  .pd h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .pd ul { margin: 0; padding-left: 18px; }
   footer { margin-top: 30px; color: var(--muted); font-size: 12px; }
   .empty { color: var(--muted); padding: 30px; text-align: center; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
   @media (max-width: 760px) {
@@ -165,9 +172,16 @@
   <div id="regime"></div>
   <div id="market" class="market" hidden></div>
 
+  <div id="tpsection">
   <div class="rowbtn"><h2>Top pick <span id="tpsub" class="sub"></span></h2>
     <button id="rerunpick" title="Run the deep review now (counts toward the daily limit)">Re-run top pick</button></div>
   <div id="toppick"><div class="empty">Loading…</div></div>
+  </div>
+
+  <div class="rowbtn"><h2>Buy plan <span id="bpsub" class="sub">the best set of stocks your free cash and risk room allow right now</span></h2>
+    <span style="display:flex;align-items:center;gap:10px"><span id="bpstatus" class="note"></span>
+    <button id="planreview" title="Claude researches each stock in the plan (counts toward the daily limit)">Review plan now</button></span></div>
+  <div id="buyplan"><div class="empty">Loading…</div></div>
 
   <div class="rowbtn"><h2>Your account <span id="acctsub" class="sub"></span></h2>
     <button id="neworder" class="btn-trade">New order</button></div>
@@ -199,7 +213,8 @@
         <input type="number" step="0.01" id="tdSL" style="width:110px" disabled>)</label></div>
       <div class="full"><label>Buy order lasts</label>
         <label class="inline" style="color:var(--text)"><input type="radio" name="tdEntry" value="day" checked> Today only (recommended: canceled at the close if not filled)</label>
-        <label class="inline" style="color:var(--text)"><input type="radio" name="tdEntry" value="gtc"> Until filled or canceled</label></div>
+        <label class="inline" style="color:var(--text)"><input type="radio" name="tdEntry" value="gtc"> Until filled or canceled</label>
+        <label class="inline" style="color:var(--text)" id="tdWaitRow" hidden><input type="radio" name="tdEntry" value="wait"> <span id="tdWaitLabel">Pullback order</span></label></div>
       <div class="full" id="tdPinRow" hidden><label>Trading PIN</label><input type="password" id="tdPin" autocomplete="off" style="max-width:160px"></div>
     </div>
     <div id="tdPreview"></div>
@@ -233,6 +248,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+let planQueuedLocal = false, planClickAt = 0;
 const justNow = (t) => t && Date.now() - new Date(t) < 3 * 60000;
 // queued -> running -> done indicator for any AI job
 function busy(queued, running, doneAt, verb, mins) {
@@ -269,7 +285,7 @@ function renderStatus(st, s) {
   $("aimin").textContent = st.ai_minutes || 60;
   $("reanalyze").disabled = !st.ai_enabled || st.ai_running || st.ai_queued;
   $("reanalyze").textContent = st.ai_running ? "Analyzing…" : st.ai_queued ? "Queued…" : "Re-analyze now";
-  scheduleFastPoll(anyBusy(st));
+  scheduleFastPoll(anyBusy(st) || planQueuedLocal);
 
   const b = [];
   if (st.history_progress) b.push(`First-time setup: loading price history (${esc(st.history_progress)} symbols)…`);
@@ -384,6 +400,22 @@ function renderTopPick(s) {
   $("rerunpick").textContent = st.top_pick_running ? "Reviewing…" : st.top_pick_queued ? "Queued…" : "Re-run top pick";
   const tpBusy = busy(st.top_pick_queued, st.top_pick_running, st.last_top_pick, "researching the Top Pick", "2–5 min");
   if (tpBusy) $("tpsub").innerHTML = tpBusy;
+  const hasPlan = !!(port && port.buy_plan);
+  $("tpsection").hidden = hasPlan;
+  $("planreview").hidden = !hasPlan;
+  $("planreview").disabled = !st.ai_enabled || st.top_pick_running || st.top_pick_queued;
+  $("planreview").textContent = st.top_pick_running ? "Reviewing…" : st.top_pick_queued ? "Queued…" : "Review plan now";
+  const pbusy = (st.top_pick_queued || planQueuedLocal || st.top_pick_running)
+    ? busy(st.top_pick_queued || planQueuedLocal, st.top_pick_running, null, "reviewing your buy plan", "2–5 min") : "";
+  if (planQueuedLocal && (st.top_pick_queued || st.top_pick_running ||
+      [st.last_top_pick, st.top_pick_note_at].some((t) => t && new Date(t) > planClickAt) || Date.now() - planClickAt > 300000))
+    planQueuedLocal = false;
+  const lastRv = s.plan_review && s.plan_review.at;
+  const noteRecent = st.top_pick_note && (!lastRv || !st.top_pick_note_at || new Date(st.top_pick_note_at) > new Date(lastRv));
+  $("bpstatus").innerHTML = pbusy || [
+    lastRv ? `${justNow(lastRv) ? '<span class="busy done">✓</span> ' : ""}Last reviewed: <b>${new Date(lastRv).toLocaleString([], {weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})}</b>` : "Not reviewed yet",
+    st.reviews_max ? `${st.reviews_today || 0} of ${st.reviews_max} reviews used today` : "",
+    noteRecent ? `<span class="msg-warn">${esc(st.top_pick_note)}</span>` : ""].filter(Boolean).join(" · ");
   if (!tp) {
     $("toppick").innerHTML = `<div class="empty">${st.top_pick_running ? "Deep review running now (2–5 minutes)…" :
       `The first Top Pick is chosen at ${esc(times.split(" and ")[0])} on the next market day, or press “Re-run top pick”.`}</div>`;
@@ -465,6 +497,17 @@ async function load() {
   } catch (e) { /* keep last view */ }
 }
 
+$("planreview").addEventListener("click", async () => {
+  if (!confirm("Have Claude research every stock in the Buy plan now? Takes 2-5 minutes and costs roughly $0.50-0.80.")) return;
+  planQueuedLocal = true;                      // show "Queued" right away, before the server confirms
+  planClickAt = Date.now();
+  $("planreview").disabled = true; $("planreview").textContent = "Queued…";
+  $("bpstatus").innerHTML = busy(true, false, null, "", "");
+  scheduleFastPoll(true);
+  await fetch("api/toppick", {method: "POST"});
+  load();
+});
+
 $("rerunpick").addEventListener("click", async () => {
   if (!confirm("Run the deep Top Pick review now? It takes 2-5 minutes and costs roughly $0.30-0.60.")) return;
   $("rerunpick").disabled = true;
@@ -544,7 +587,7 @@ async function loadPortfolio() {
     `</tbody></table></div>` : `<div class="note">No positions yet.</div>`;
   const pend = j.pending.length ? `<h3>Buy orders waiting to fill</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Shares</th><th>Limit</th><th>Stop</th><th>Target</th><th>Lasts</th><th>Status</th><th></th></tr></thead><tbody>` +
     j.pending.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${o.qty}${+o.filled_qty ? ` <span class="meta">(${o.filled_qty} filled)</span>` : ""}</td><td>${money(+o.limit_price)}</td>
-      <td>${ex(o.stop)}</td><td>${ex(o.target)}</td><td>${o.auto_cancel ? "Today" : "Until canceled"}</td><td>${esc(o.status)}</td>
+      <td>${ex(o.stop)}</td><td>${ex(o.target)}</td><td>${o.wait_until ? `Through ${esc(o.wait_until.slice(5))} (pullback)` : o.auto_cancel ? "Today" : "Until canceled"}</td><td>${esc(o.status)}</td>
       <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="buy order for ${esc(o.symbol)} (and its stop/target)">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` : "";
   const other = j.other_orders.length ? `<h3>Other open orders</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Side</th><th>Type</th><th>Shares</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody>` +
     j.other_orders.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${esc(o.side)}</td><td>${esc(o.type)}</td><td>${o.qty}</td><td>${money(+(o.limit_price || o.stop_price))}</td><td>${esc(o.status)}</td>
@@ -614,6 +657,7 @@ async function loadPortfolio() {
       ${zs.notes && zs.notes.length ? ` · <span class="msg-warn">${esc(zs.notes.join("; "))}</span>` : ""}</div>` : "";
   $("portfolio").innerHTML = tiles + alHtml + riskHtml + mgLine + pos + swHtml + pend + other + logs;
   renderSizes();
+  renderBuyPlan(j.buy_plan);
   if ($("testalert")) $("testalert").onclick = async () => {
     const r = await api("api/alerts/test", {pin: needPin()});
     if (r.ok === false && r.error) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
@@ -684,6 +728,71 @@ function renderSizes() {
   });
 }
 
+let openPlan = new Set();
+function planDetails(i, bp) {
+  const rv = i.review, pk = ((lastState && lastState.picks) || []).find((x) => x.symbol === i.symbol) || {};
+  const list = (xs) => xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<span class="meta">–</span>`;
+  const price = pk.price;
+  const zone = price == null ? "" : price > i.entry * 1.005 ? `<span class="down">Above the buy zone (${money(price)}); wait for a pullback</span>`
+    : price < (i.entry_low || 0) ? `<span class="msg-warn">Below the buy zone (${money(price)}); check what changed</span>`
+    : `<span class="up">In the buy zone (${money(price)})</span>`;
+  const st = pk.stats || {};
+  const an = pk.analysts;
+  const review = rv ? `<div style="grid-column:1/-1"><h4>Claude's review: ${rv.decision === "buy_now" ? "buy now" : rv.decision === "wait" ? "wait" : "skip"}
+        <span class="dots">${"●".repeat(rv.conviction || 0)}${"○".repeat(5 - (rv.conviction || 0))}</span></h4>
+      <b>${esc(rv.headline)}</b><div>${esc(rv.why_now)}</div>
+      ${rv.decision === "wait" && rv.wait_for ? `<div class="msg-warn">Wait for: ${esc(rv.wait_for)}${rv.wait_limit ? ` · pullback order price ${money(rv.wait_limit)}, valid through ${esc(rv.wait_until)}` : " (no price-based order: the morning review re-checks it)"}</div>` : ""}
+      ${rv.web_findings ? `<div class="note">Web check: ${esc(rv.web_findings)}</div>` : ""}
+      ${deepFacts(rv.deep)}</div>
+    <div><h4>Bull case</h4>${list(rv.bull_case)}</div><div><h4>Bear case</h4>${list(rv.bear_case)}</div>
+    <div><h4>What would prove it wrong</h4>${esc(rv.invalidation || "–")}${rv.horizon ? `<div class="note">Horizon ${esc(rv.horizon)}</div>` : ""}</div>`
+    : `<div style="grid-column:1/-1" class="note">Not reviewed by Claude yet today: press "Review plan now" for the full research. Below is the screen's first-pass write-up.</div>`;
+  return `<div class="pd">${review}
+    <div style="grid-column:1/-1"><h4>Price now vs plan</h4>${zone} <span class="meta">(prices ~15 min delayed; the buy form shows a live quote)</span></div>
+    <div><h4>First-pass thesis</h4>${esc(pk.thesis || "–")}</div>
+    <div><h4>Catalysts</h4>${list(pk.catalysts)}</div><div><h4>Risks</h4>${list(pk.risks)}</div>
+    <div><h4>Numbers</h4><div class="kv">
+      <span>1 / 3 / 6 mo</span><span>${pct(pk.r1m, 0)} / ${pct(pk.r3m, 0)} / ${pct(pk.r6m, 0)}</span>
+      <span>From 52-wk high</span><span>${pct(pk.off_high)}</span><span>RSI</span><span>${st.rsi ?? "–"}</span>
+      <span>Daily range</span><span>${st.atr_pct != null ? (st.atr_pct * 100).toFixed(1) + "%" : "–"}</span>
+      <span>Earnings</span><span>${esc(pk.earnings || "–")}</span>
+      ${an ? `<span>Analysts</span><span>${an.strongBuy + an.buy} buy · ${an.hold} hold · ${an.sell + an.strongSell} sell</span>` : ""}</div></div>
+    <div><h4>Recent news</h4>${pk.news && pk.news.length ? `<ul>${pk.news.map((n) => `<li>${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.headline)}</a>` : esc(n.headline)}</li>`).join("")}</ul>` : `<span class="meta">No recent headlines</span>`}
+      <div style="margin-top:6px"><a href="https://finance.yahoo.com/quote/${encodeURIComponent(i.symbol)}" target="_blank" rel="noopener noreferrer">Chart &amp; quote ↗</a></div></div>
+  </div>`;
+}
+
+function renderBuyPlan(bp) {
+  if (!bp) { $("buyplan").innerHTML = ""; return; }
+  $("tpsection").hidden = true; $("planreview").hidden = false;
+  document.querySelectorAll("tr.pdetail").forEach((r) => { if (!r.hidden) openPlan.add(r.dataset.sym); else openPlan.delete(r.dataset.sym); });
+  const spent = bp.items.reduce((a, i) => a + i.dollars, 0), risk = bp.items.reduce((a, i) => a + i.risk, 0);
+  const head = `<div class="note" style="margin-bottom:8px">Free cash ${money(bp.free_cash)} (after keeping ${money(bp.reserve)} in reserve) ·
+    risk room ${money(bp.risk_room)}. ${bp.items.length ? `<b>${bp.items.length} position${bp.items.length > 1 ? "s" : ""}</b> using ${money(spent)} and risking ${money(risk)}; ${money(bp.leftover_cash)} cash left over.`
+      : "<b>Nothing fits right now.</b>"}</div>
+    ${bp.review_summary ? `<div class="verdict" style="margin-bottom:8px"><b>Claude's review (${ago(bp.review_at)}):</b> ${esc(bp.review_summary)}</div>` : ""}`;
+  const badge = (rv) => !rv ? `<span class="rbadge none">not reviewed</span>` : rv.decision === "buy_now" ? `<span class="rbadge buy_now">BUY NOW</span>`
+    : `<span class="rbadge wait" title="${esc(rv.wait_for || "")}">WAIT</span>${rv.wait_limit ? `<div class="meta" style="margin-top:3px">pullback to ${money(rv.wait_limit)}</div>` : ""}`;
+  const rows = bp.items.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>Stock</th><th>Review</th><th>Shares</th><th>Cost</th><th>Of acct</th><th>Loses if stopped</th><th>Buy zone</th><th>Stop</th><th>Target</th><th></th></tr></thead><tbody>` +
+    bp.items.map((i, n) => `<tr><td>${n + 1}</td><td style="text-align:left"><b>${esc(i.symbol)}</b> <span class="meta">${esc(i.label)}${i.conviction ? " · " + "●".repeat(i.conviction) : ""}</span><div class="meta">${esc((i.name || "").slice(0, 22))}</div></td>
+      <td>${badge(i.review)}</td>
+      <td><b>${i.shares}</b></td><td>${money(i.dollars)}</td><td>${(i.pct_equity * 100).toFixed(0)}%</td><td class="down">${money(i.risk)}</td>
+      <td>${money(i.entry_low)}–${i.entry != null ? Number(i.entry).toFixed(2) : "–"}</td><td>${money(i.stop)}</td><td>${money(i.target)}</td>
+      <td style="white-space:normal;min-width:84px">${i.review && i.review.decision === "wait" && i.review.wait_limit
+        ? `<button class="btn-trade btn-sm" data-pullback="${esc(i.symbol)}" data-limit="${i.review.wait_limit}" data-until="${esc(i.review.wait_until)}" data-risk="${i.risk}" data-shares="${i.shares}" title="Leave a limit order at Claude's pullback price">Place pullback order</button>`
+        : `<button class="btn-trade btn-sm" data-trade="${esc(i.symbol)}" data-qty="${i.shares}">Trade</button>`}
+        <button class="btn-sm" data-pdetail="${esc(i.symbol)}" style="margin-top:4px">Details</button></td></tr>
+      <tr class="pdetail" data-sym="${esc(i.symbol)}" ${openPlan.has(i.symbol) ? "" : "hidden"}><td colspan="11">${planDetails(i, bp)}</td></tr>`).join("") + `</tbody></table></div>` : "";
+  const sk = bp.skipped.length ? `<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Skipped (${bp.skipped.length})</summary><div class="note">` +
+    bp.skipped.map((s) => `<b>${esc(s.symbol)}</b> (${esc(s.label)}): ${esc(s.reason)}`).join("<br>") + `</div></details>` : "";
+  const src = (bp.review_sources || []).map((c) => `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc((c.title || c.url).slice(0, 50))}</a>`).join(" · ");
+  $("buyplan").innerHTML = `<div class="swaps" style="margin-top:0">${head}${rows}${sk}
+    ${src ? `<div class="note" style="margin-top:6px">Review sources: ${src}</div>` : ""}
+    <div class="note" style="margin-top:6px">${bp.mode === "fill" ? "In rank order, each stock gets up to the per-stock risk limit until the total risk budget or cash is used; one stock per industry."
+      : "Ranked by the screen and Claude's top 10; one stock per industry; each sized with your rules after the ones above it."}
+    Claude reviews the plan each market morning (7:30am PT): BUY NOW, WAIT (shown) or SKIP (moved to Skipped). Suggestions only. Place each buy with its Trade button.</div></div>`;
+}
+
 function findCtx(sym) {
   const s = lastState || {};
   const tp = s.top_pick;
@@ -728,7 +837,8 @@ function sizeFromRisk() {
   if (risk && lim && stop && lim > stop) $("tdQty").value = Math.max(1, Math.floor(risk / (lim - stop)));
 }
 
-function openTrade(sym, budget) {
+let tdWaitUntil = null;
+function openTrade(sym, budget, planQty, pullback) {
   tdCtx = sym ? findCtx(sym) : null;
   $("tdSym").value = sym || "";
   $("tdSym").readOnly = !!sym;
@@ -747,6 +857,19 @@ function openTrade(sym, budget) {
   $("tdSize").innerHTML = "Suggested size: …";
   $("tradeDlg").showModal();
   if (!budget) refreshSize();
+  if (planQty) $("tdQty").value = planQty;       // from the buy plan
+  tdWaitUntil = pullback ? pullback.until : null;
+  $("tdWaitRow").hidden = !pullback;
+  if (pullback) {
+    $("tdLimit").value = r2(pullback.limit);
+    // keep the risk the Buy plan set aside for this stock; the lower price means more shares for it
+    const per = pullback.limit - (num("tdStop") || 0);
+    $("tdQty").value = per > 0 ? Math.max(pullback.shares || 1, Math.floor(pullback.risk / per)) : (pullback.shares || 1);
+    $("tdWaitLabel").textContent = `Pullback order: waits for ${money(pullback.limit)}, good through ${new Date(pullback.until + "T12:00:00").toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"})}`;
+    document.querySelector('input[name="tdEntry"][value="wait"]').checked = true;
+    $("tdPlan").insertAdjacentHTML("beforeend", `<div class="msg-ok">Claude's pullback price: ${money(pullback.limit)}. The order only fills if the price comes down to it.</div>`);
+    refreshSize();
+  }
   if (budget) refreshSize();
   if (budget && num("tdLimit")) {
     $("tdQty").value = Math.max(0, Math.floor(budget / num("tdLimit")));
@@ -758,7 +881,7 @@ function openTrade(sym, budget) {
 function orderBody() {
   return {symbol: $("tdSym").value.trim().toUpperCase(), qty: num("tdQty"), limit: num("tdLimit"), stop: num("tdStop"),
     target: num("tdTarget"), use_stop_limit: $("tdUseSL").checked, stop_limit: num("tdSL"),
-    entry: document.querySelector('input[name="tdEntry"]:checked').value};
+    entry: document.querySelector('input[name="tdEntry"]:checked').value, expires: tdWaitUntil};
 }
 
 async function doPreview() {
@@ -819,6 +942,11 @@ async function saveExits() {
 }
 
 document.addEventListener("click", async (e) => {
+  const pbk = e.target.closest("[data-pullback]");
+  if (pbk) return openTrade(pbk.dataset.pullback, null, null, {limit: Number(pbk.dataset.limit), until: pbk.dataset.until,
+    risk: Number(pbk.dataset.risk), shares: Number(pbk.dataset.shares)});
+  const pdb = e.target.closest("[data-pdetail]");
+  if (pdb) { const r = document.querySelector(`tr.pdetail[data-sym="${pdb.dataset.pdetail}"]`); if (r) { r.hidden = !r.hidden; r.hidden ? openPlan.delete(pdb.dataset.pdetail) : openPlan.add(pdb.dataset.pdetail); } return; }
   const cm = e.target.closest("[data-cmp]");
   if (cm) { const d = document.getElementById("cmp-" + cm.dataset.cmp); if (d) { d.open = true; d.scrollIntoView({behavior: "smooth", block: "start"}); } return; }
   const t = e.target.closest("[data-trade],[data-exits],[data-sell],[data-cancel],[data-swap]");
@@ -837,7 +965,7 @@ document.addEventListener("click", async (e) => {
     openTrade(t.dataset.to, Math.min(p.value, j.cash));   // size to the money the sale freed up
     return;
   }
-  if (t.dataset.trade) return openTrade(t.dataset.trade);
+  if (t.dataset.trade) return openTrade(t.dataset.trade, null, t.dataset.qty ? Number(t.dataset.qty) : null);
   if (t.dataset.exits) return openExits(t.dataset.exits);
   if (t.dataset.sell) {
     const p = port.positions.find((x) => x.symbol === t.dataset.sell);
