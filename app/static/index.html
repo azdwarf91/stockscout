@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock Scout</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #16181d; --muted: #646a76; --line: #e3e6eb;
+    --accent: #2f5bd3; --up: #138a4a; --down: #c2352b; --warn-bg: #fff6e0; --warn: #8a5a00;
+    --chip: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1a1d23; --text: #e8eaee; --muted: #9aa1ad; --line: #2a2f37;
+      --accent: #7c9cf5; --up: #3ecf7f; --down: #f0675c; --warn-bg: #3a2f12; --warn: #f3c86a; --chip: #252a32; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 14px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  .pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px; background: var(--chip); }
+  .pill.open { color: var(--up); } .pill.closed { color: var(--muted); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .spacer { flex: 1; }
+  button { white-space: nowrap; font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .banner { background: var(--warn-bg); color: var(--warn); padding: 10px 14px; border-radius: 10px; margin: 10px 0; font-size: 14px; }
+  .market { display: flex; flex-wrap: wrap; gap: 8px 24px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; font-size: 14px; }
+  .market b { font-weight: 600; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  h2 { font-size: 16px; margin: 26px 0 10px; }
+  .sub { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 6px; }
+  .pick { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
+  .top { display: grid; grid-template-columns: 34px minmax(150px, 1fr) 105px minmax(400px, 2.2fr); gap: 12px; align-items: center;
+    padding: 14px 16px 6px; }
+  .rank { font-size: 20px; font-weight: 700; color: var(--muted); text-align: center; }
+  .sym { font-size: 18px; font-weight: 700; }
+  .name { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .px { text-align: right; font-variant-numeric: tabular-nums; }
+  .px .p { font-weight: 600; } .px .c { font-size: 13px; }
+  .plan { display: grid; grid-template-columns: 1.5fr 1fr 1fr 0.9fr; gap: 6px; font-variant-numeric: tabular-nums; }
+  .plan div { background: var(--chip); border-radius: 8px; padding: 4px 8px; }
+  .plan .l { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .plan .v { font-weight: 600; font-size: 14px; white-space: nowrap; }
+  .thesis { padding: 2px 16px 12px 62px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .tag { font-size: 12px; background: var(--chip); color: var(--muted); padding: 2px 8px; border-radius: 99px; }
+  .dots { letter-spacing: 1px; color: var(--accent); }
+  details.more { border-top: 1px solid var(--line); }
+  details.more summary { cursor: pointer; padding: 8px 16px 8px 62px; color: var(--accent); font-size: 13px; list-style: none; }
+  details.more summary::-webkit-details-marker { display: none; }
+  .detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 24px; padding: 4px 16px 16px 62px; font-size: 14px; }
+  .detail h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .detail ul { margin: 0; padding-left: 18px; }
+  .kv { display: grid; grid-template-columns: auto auto; gap: 2px 12px; font-variant-numeric: tabular-nums; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+  th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--chip); }
+  th:nth-child(-n+2), td:nth-child(-n+2) { text-align: left; }
+  tr:last-child td { border-bottom: 0; }
+  .tablewrap { overflow-x: auto; border-radius: 12px; }
+  .tp { background: var(--card); border: 2px solid var(--accent); border-radius: 14px; padding: 18px 20px; }
+  .tp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+  .tp-badge { font-size: 12px; font-weight: 700; letter-spacing: .06em; color: #fff; background: var(--up); padding: 3px 10px; border-radius: 99px; }
+  .tp-badge.none { background: var(--muted); }
+  .tp-sym { font-size: 26px; font-weight: 750; letter-spacing: -0.01em; }
+  .tp-headline { font-size: 17px; font-weight: 600; margin: 10px 0 12px; }
+  .tp .plan { margin: 4px 0 14px; max-width: 640px; }
+  .tp p { margin: 0 0 12px; }
+  .tp-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 24px; font-size: 14px; }
+  .tp-cols h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .tp-cols ul { margin: 0; padding-left: 18px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
+  .fact { font-size: 13px; background: var(--chip); border-radius: 8px; padding: 4px 10px; }
+  .tp-foot { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .tp-foot a { margin-right: 10px; }
+  .rowbtn { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .btn-trade { border-color: var(--up); color: var(--up); font-weight: 600; }
+  .btn-trade:hover { background: var(--up); color: #fff; }
+  .btn-danger { border-color: var(--down); color: var(--down); }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn-sm { padding: 3px 9px; font-size: 12px; }
+  .mode { font-size: 11px; font-weight: 700; letter-spacing: .06em; padding: 2px 8px; border-radius: 99px; background: var(--warn-bg); color: var(--warn); }
+  .mode.LIVE { background: var(--down); color: #fff; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  .tile .l { font-size: 12px; color: var(--muted); } .tile .v { font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  h3 { font-size: 14px; margin: 16px 0 8px; color: var(--muted); font-weight: 600; }
+  td .btn-sm + .btn-sm { margin-left: 4px; }
+  dialog { border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(560px, 94vw); background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  .dlg { padding: 18px 20px; }
+  .dlg h3 { margin: 0 0 4px; font-size: 18px; color: var(--text); display: flex; gap: 8px; align-items: center; }
+  .form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin: 12px 0; }
+  .form label { font-size: 12px; color: var(--muted); display: block; }
+  .form input[type=text], .form input[type=number], .form input[type=password] { width: 100%; font: inherit; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums; }
+  .form .full { grid-column: 1 / -1; }
+  .inline { display: flex; gap: 6px; align-items: center; }
+  .note { font-size: 13px; color: var(--muted); margin: 4px 0; }
+  .pv { background: var(--chip); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 10px 0; }
+  .pv .kv { grid-template-columns: auto auto auto auto; }
+  .msg-err { color: var(--down); } .msg-warn { color: var(--warn); } .msg-ok { color: var(--up); }
+  .pv ul { margin: 6px 0 0; padding-left: 18px; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .swaps { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-top: 12px; }
+  .swap-row { display: grid; grid-template-columns: 170px 1fr auto; gap: 12px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+  .swap-row:first-of-type { border-top: 0; }
+  .vbadge { font-size: 11px; font-weight: 700; letter-spacing: .05em; padding: 2px 8px; border-radius: 99px; background: var(--chip); color: var(--muted); }
+  .vbadge.swap { background: var(--accent); color: #fff; }
+  @media (max-width: 760px) { .swap-row { grid-template-columns: 1fr; } }
+  .cmp { margin-top: 8px; }
+  .cmp > summary { cursor: pointer; padding: 8px 4px; font-size: 14px; list-style: none; }
+  .cmp > summary::-webkit-details-marker { display: none; }
+  .cmp > summary::before { content: "▸ "; color: var(--muted); } .cmp[open] > summary::before { content: "▾ "; }
+  .cmp table td, .cmp table th { padding: 6px 8px; font-size: 13px; }
+  .cmp tr.held td { background: var(--chip); font-weight: 600; }
+  .best { color: var(--up); font-weight: 700; }
+  .verdict { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 8px; padding: 8px 12px; margin: 4px 0 8px; font-size: 14px; }
+  .verdict.swap { border-left-color: var(--accent); }
+  .rec { font-weight: 600; white-space: nowrap; } .rec.swap { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  pre.raw { font-size: 11px; max-height: 320px; overflow: auto; background: var(--chip); padding: 8px; border-radius: 8px; white-space: pre-wrap; }
+  .busy { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--accent); font-weight: 600; }
+  .busy.done { color: var(--up); }
+  .spin { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .regime { padding: 10px 14px; border-radius: 10px; margin: 10px 0; font-size: 14px; border: 1px solid var(--line); background: var(--card); }
+  .regime.uptrend { border-left: 4px solid var(--up); }
+  .regime.caution { border-left: 4px solid var(--warn); background: var(--warn-bg); }
+  .regime.downtrend { border-left: 4px solid var(--down); }
+  .alertline { font-size: 13px; color: var(--muted); margin: 6px 0 10px; }
+  .alertline code { background: var(--chip); padding: 1px 6px; border-radius: 6px; color: var(--text); user-select: all; }
+  footer { margin-top: 30px; color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); padding: 30px; text-align: center; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
+  @media (max-width: 760px) {
+    .top { grid-template-columns: 28px 1fr auto; }
+    .plan { grid-column: 1 / -1; grid-template-columns: repeat(2, 1fr); }
+    .thesis, details.more summary, .detail { padding-left: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Stock Scout</h1>
+    <span id="mkt" class="pill">…</span>
+    <span id="modebadge" class="mode" hidden></span>
+    <span id="updated" class="meta"></span>
+    <span class="spacer"></span>
+    <button id="reanalyze" title="Ask Claude to re-rank now (counts toward the daily AI limit)">Re-analyze now</button>
+  </header>
+  <div id="banners"></div>
+  <div id="regime"></div>
+  <div id="market" class="market" hidden></div>
+
+  <div class="rowbtn"><h2>Top pick <span id="tpsub" class="sub"></span></h2>
+    <button id="rerunpick" title="Run the deep review now (counts toward the daily limit)">Re-run top pick</button></div>
+  <div id="toppick"><div class="empty">Loading…</div></div>
+
+  <div class="rowbtn"><h2>Your account <span id="acctsub" class="sub"></span></h2>
+    <button id="neworder" class="btn-trade">New order</button></div>
+  <div id="portfolio"><div class="empty">Loading account…</div></div>
+
+  <h2>Scorecard <span id="scsub" class="sub"></span></h2>
+  <div id="scorecard"><div class="empty">Loading scorecard…</div></div>
+
+  <h2>Top 10 to consider buying <span id="source" class="sub"></span></h2>
+  <div id="picks"><div class="empty">Loading…</div></div>
+
+  <h2>Quant leaderboard <span class="sub">next names the screen likes, before AI review</span></h2>
+  <div class="tablewrap"><table id="quant"></table></div>
+
+  <dialog id="tradeDlg"><div class="dlg">
+    <h3>Buy <span id="tdSymTitle"></span> <span class="mode" id="tdMode"></span></h3>
+    <div class="note" id="tdQuote">–</div>
+    <div class="note" id="tdPlan"></div>
+    <div class="form">
+      <div><label>Symbol</label><input type="text" id="tdSym" autocomplete="off"></div>
+      <div><label>Buy limit price ($)</label><div class="inline"><input type="number" step="0.01" id="tdLimit">
+        <button type="button" class="btn-sm" id="tdUseAsk" title="Set the limit a hair above the live ask so it fills now">Fill now</button></div></div>
+      <div><label>Shares</label><input type="number" step="1" min="1" id="tdQty"></div>
+      <div><label>…or size by max loss ($ if stop hits)</label><input type="number" step="1" id="tdRisk" placeholder="e.g. 100"></div>
+      <div><label>Stop-loss price ($)</label><input type="number" step="0.01" id="tdStop"></div>
+      <div><label>Take-profit target ($)</label><input type="number" step="0.01" id="tdTarget"></div>
+      <div class="full"><label class="inline" style="color:var(--text)"><input type="checkbox" id="tdUseSL"> Use stop-limit (sell no lower than
+        <input type="number" step="0.01" id="tdSL" style="width:110px" disabled>)</label></div>
+      <div class="full"><label>Buy order lasts</label>
+        <label class="inline" style="color:var(--text)"><input type="radio" name="tdEntry" value="day" checked> Today only (recommended: canceled at the close if not filled)</label>
+        <label class="inline" style="color:var(--text)"><input type="radio" name="tdEntry" value="gtc"> Until filled or canceled</label></div>
+      <div class="full" id="tdPinRow" hidden><label>Trading PIN</label><input type="password" id="tdPin" autocomplete="off" style="max-width:160px"></div>
+    </div>
+    <div id="tdPreview"></div>
+    <div class="actions">
+      <button type="button" id="tdCancel">Close</button>
+      <button type="button" id="tdPreviewBtn">Preview</button>
+      <button type="button" id="tdPlace" class="btn-primary" disabled>Place order</button>
+    </div>
+  </div></dialog>
+
+  <dialog id="exitDlg"><div class="dlg">
+    <h3>Edit exits: <span id="exSym"></span></h3>
+    <div class="note" id="exInfo"></div>
+    <div class="form">
+      <div><label>Stop-loss price ($), blank = none</label><input type="number" step="0.01" id="exStop"></div>
+      <div><label>Take-profit target ($), blank = none</label><input type="number" step="0.01" id="exTarget"></div>
+      <div class="full"><label class="inline" style="color:var(--text)"><input type="checkbox" id="exUseSL"> Use stop-limit (sell no lower than
+        <input type="number" step="0.01" id="exSL" style="width:110px" disabled>)</label></div>
+      <div class="full" id="exPinRow" hidden><label>Trading PIN</label><input type="password" id="exPin" autocomplete="off" style="max-width:160px"></div>
+    </div>
+    <div id="exMsg" class="note"></div>
+    <div class="actions"><button type="button" id="exClose">Close</button><button type="button" id="exSave" class="btn-primary">Save exits</button></div>
+  </div></dialog>
+
+  <footer>
+    Prices are ~15 minutes delayed (full-market data). Rankings refresh every <span id="scanmin">15</span> minutes
+    while the market is open; AI write-ups every <span id="aimin">60</span>; the Top Pick deep review twice a day. This is a screening and research tool, not
+    financial advice. Check the chart, news and your own risk before any trade.
+  </footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const justNow = (t) => t && Date.now() - new Date(t) < 3 * 60000;
+// queued -> running -> done indicator for any AI job
+function busy(queued, running, doneAt, verb, mins) {
+  if (running) return `<span class="busy"><span class="spin"></span>Claude is ${verb} now (about ${mins})…</span>`;
+  if (queued) return `<span class="busy"><span class="spin"></span>Queued: starting shortly (up to ~2 min)…</span>`;
+  if (justNow(doneAt)) return `<span class="busy done">✓ Updated ${ago(doneAt)}</span>`;
+  return "";
+}
+let fastPoll = null;
+function scheduleFastPoll(active) {
+  if (active && !fastPoll) fastPoll = setInterval(() => { load(); loadPortfolio(); }, 10000);
+  if (!active && fastPoll) { clearInterval(fastPoll); fastPoll = null; }
+}
+const anyBusy = (st) => !!(st && (st.ai_queued || st.ai_running || st.top_pick_queued || st.top_pick_running ||
+  st.review_queued || st.review_running || st.swaps_queued || st.swaps_running));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (x) => x == null ? "–" : "$" + Number(x).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const pct = (x, d = 1) => { if (x == null) return "–"; const v = (x * 100).toFixed(d);
+  return (Number(v) > 0 ? "+" : Number(v) === 0 ? "" : "") + (Number(v) === 0 ? (0).toFixed(d) : v) + "%"; };
+const cls = (x) => x == null ? "" : x >= 0 ? "up" : "down";
+const tfmt = (s) => s ? new Date(s).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "–";
+const dfmt = (s) => s ? new Date(s).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"}) : "–";
+const ago = (s) => { if (!s) return "never"; const m = Math.round((Date.now() - new Date(s)) / 60000);
+  return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
+const mcap = (m) => m == null ? "–" : m >= 1e6 ? "$" + (m / 1e6).toFixed(2) + "T" : m >= 1e3 ? "$" + (m / 1e3).toFixed(1) + "B" : "$" + Math.round(m) + "M";
+
+function renderStatus(st, s) {
+  const open = st.market_open;
+  $("mkt").textContent = open ? "Market open" : "Market closed";
+  $("mkt").className = "pill " + (open ? "open" : "closed");
+  $("updated").textContent = `Ranked ${ago(st.last_scan)} · AI write-ups ${ago(st.last_ai)}` +
+    (open ? "" : ` · Next open ${dfmt(st.next_open)}`);
+  $("scanmin").textContent = st.scan_minutes || 15;
+  $("aimin").textContent = st.ai_minutes || 60;
+  $("reanalyze").disabled = !st.ai_enabled || st.ai_running || st.ai_queued;
+  $("reanalyze").textContent = st.ai_running ? "Analyzing…" : st.ai_queued ? "Queued…" : "Re-analyze now";
+  scheduleFastPoll(anyBusy(st));
+
+  const b = [];
+  if (st.history_progress) b.push(`First-time setup: loading price history (${esc(st.history_progress)} symbols)…`);
+  if (st.profiles_pending > 50) b.push(`Warming up: still loading company profiles for ${st.profiles_pending} stocks (≈${Math.ceil(st.profiles_pending / 55)} min). Rankings fill in as they arrive; AI write-ups start when this finishes.`);
+  if (!st.ai_enabled) b.push("No Anthropic API key set, so reasons are generated from the numbers only.");
+  if (st.ai_note) b.push(esc(st.ai_note));
+  if (st.snapshot_feed === "iex") b.push("Using IEX-only live prices (delayed full-market feed was refused).");
+  const recent = (st.errors || []).filter((e) => Date.now() - new Date(e.at) < 3 * 3600e3);
+  if (recent.length) { const e = recent[recent.length - 1]; b.push(`Last problem (${ago(e.at)}) in ${esc(e.where)}: ${esc(e.msg)}`); }
+  $("banners").innerHTML = b.map((x) => `<div class="banner">${x}</div>`).join("");
+
+  const rg = s.regime;
+  $("regime").innerHTML = rg ? `<div class="regime ${esc(rg.level)}"><b>${esc(rg.label)}.</b> ${esc(rg.text)}</div>` : "";
+  const spy = s.spy;
+  if (spy) {
+    $("market").hidden = false;
+    $("market").innerHTML = `<span><b>S&amp;P 500 (SPY)</b> ${money(spy.price)} <span class="${cls(spy.day_chg)}">${pct(spy.day_chg)}</span></span>
+      <span>1 month <span class="${cls(spy.r1m)}">${pct(spy.r1m)}</span></span>
+      <span>3 months <span class="${cls(spy.r3m)}">${pct(spy.r3m)}</span></span>
+      <span>${spy.above_200d ? "Above" : "Below"} 200-day average</span>
+      ${s.market_note ? `<span style="flex-basis:100%;color:var(--muted)">${esc(s.market_note)}</span>` : ""}`;
+  }
+}
+
+function pickCard(p, i) {
+  const plan = p.plan || {};
+  const mid = (plan.entry_low + plan.entry_high) / 2;
+  const rr = plan.stop && plan.target ? ((plan.target - mid) / (mid - plan.stop)).toFixed(1) : null;
+  const since = p.price_at_pick ? p.price / p.price_at_pick - 1 : null;
+  const conv = p.conviction ? `<span class="dots" title="Conviction ${p.conviction}/5">${"●".repeat(p.conviction)}${"○".repeat(5 - p.conviction)}</span>` : "";
+  const tags = [p.sector, p.horizon && "Horizon " + p.horizon, p.earnings && "Earnings " + p.earnings,
+    p.score != null && "Screen score " + Math.round(p.score)].filter(Boolean)
+    .map((t) => `<span class="tag">${esc(t)}</span>`).join("");
+  const st = p.stats || {};
+  const parts = p.parts || {};
+  const an = p.analysts;
+  const list = (xs) => xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<span class="meta">None noted</span>`;
+  return `<div class="pick">
+    <div class="top">
+      <div class="rank">${p.rank || i + 1}</div>
+      <div><div class="sym">${esc(p.symbol)} ${conv}</div><div class="name">${esc(p.name || "")}</div></div>
+      <div class="px"><div class="p">${money(p.price)}</div><div class="c ${cls(p.day_chg)}">${pct(p.day_chg)} today</div></div>
+      <div class="plan">
+        <div><span class="l">Buy zone</span><span class="v">${money(plan.entry_low)}–${plan.entry_high != null ? Number(plan.entry_high).toFixed(2) : "–"}</span></div>
+        <div><span class="l">Stop</span><span class="v down">${money(plan.stop)}</span></div>
+        <div><span class="l">Target</span><span class="v up">${money(plan.target)}</span></div>
+        <div><span class="l">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
+      </div>
+    </div>
+    <div class="thesis">${esc(p.thesis)}<div class="tags">${tags}<button class="btn-trade btn-sm" data-trade="${esc(p.symbol)}" data-src="pick">Trade</button></div></div>
+    <details class="more"><summary>Catalysts, risks, numbers & news</summary>
+      <div class="detail">
+        <div><h4>Catalysts</h4>${list(p.catalysts)}</div>
+        <div><h4>Risks</h4>${list(p.risks)}</div>
+        <div><h4>Numbers</h4><div class="kv">
+          <span>1 / 3 / 6 mo</span><span><span class="${cls(p.r1m)}">${pct(p.r1m, 0)}</span> / <span class="${cls(p.r3m)}">${pct(p.r3m, 0)}</span> / <span class="${cls(p.r6m)}">${pct(p.r6m, 0)}</span></span>
+          <span>vs S&amp;P (3 mo)</span><span class="${cls(st.rel3m)}">${pct(st.rel3m, 0)}</span>
+          <span>From 52-wk high</span><span>${pct(p.off_high)}</span>
+          <span>RSI (14)</span><span>${st.rsi ?? "–"}</span>
+          <span>Avg daily range</span><span>${st.atr_pct != null ? (st.atr_pct * 100).toFixed(1) + "%" : "–"}</span>
+          <span>50 / 200-day avg</span><span>${money(st.sma50)} / ${money(st.sma200)}</span>
+          <span>Market cap</span><span>${mcap(p.mcap)}</span>
+          <span>Since picked</span><span class="${cls(since)}">${pct(since)} <span class="meta">(${ago(p.picked_at)})</span></span>
+        </div></div>
+        <div><h4>Screen score breakdown</h4><div class="kv">
+          ${Object.entries(parts).map(([k, v]) => `<span>${esc(k.replace("_", " "))}</span><span>${v}</span>`).join("")}
+        </div>
+        ${an ? `<h4 style="margin-top:10px">Analysts (${esc(an.period || "")})</h4><div class="meta">Strong buy ${an.strongBuy ?? 0} · Buy ${an.buy ?? 0} · Hold ${an.hold ?? 0} · Sell ${(an.sell ?? 0) + (an.strongSell ?? 0)}</div>` : ""}
+        </div>
+        <div><h4>Recent news</h4>${p.news && p.news.length ? `<ul>${p.news.map((n) =>
+          `<li>${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.headline)}</a>` : esc(n.headline)}${n.source ? ` <span class="meta">· ${esc(n.source)}</span>` : ""}</li>`).join("")}</ul>` : `<span class="meta">No recent headlines</span>`}
+          <div style="margin-top:8px"><a href="https://finance.yahoo.com/quote/${encodeURIComponent(p.symbol)}" target="_blank" rel="noopener noreferrer">Chart &amp; quote ↗</a></div>
+        </div>
+      </div>
+    </details>
+  </div>`;
+}
+
+function etToLocal(hhmm) {
+  const now = new Date();
+  const et = new Date(now.toLocaleString("en-US", {timeZone: "America/New_York"}));
+  const offsetMin = Math.round((now - et) / 60000);
+  const [h, m] = hhmm.split(":").map(Number);
+  const d = new Date(now); d.setHours(h, m, 0, 0);
+  return new Date(d.getTime() + offsetMin * 60000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+}
+
+function deepFacts(d) {
+  if (!d) return "";
+  const f = [];
+  const es = d.earnings_surprises || [];
+  if (es.length) {
+    const beats = es.filter((e) => (e.surprisePercent ?? 0) > 0).length;
+    f.push(`Beat EPS estimates ${beats} of last ${es.length} quarters`);
+  }
+  const ins = d.insiders_90d;
+  if (ins) f.push(`Insiders 90d: ${ins.open_market_buys} buys ($${(ins.buy_value_usd / 1e6).toFixed(1)}M) · ${ins.open_market_sells} sells ($${(ins.sell_value_usd / 1e6).toFixed(1)}M)`);
+  const se = d.sector_etf;
+  if (se) f.push(`Sector ${se.etf}: ${se.ret_3m_pct >= 0 ? "+" : ""}${se.ret_3m_pct}% 3 mo (${se.vs_spy_3m_pct >= 0 ? "+" : ""}${se.vs_spy_3m_pct}% vs S&P)`);
+  const fl = d.sec_filings_45d || [];
+  if (fl.length) f.push(`SEC filings 45d: ${fl.slice(0, 3).map((x) => x.form + " " + x.date.slice(5)).join(", ")}`);
+  return f.length ? `<div class="facts">${f.map((x) => `<span class="fact">${esc(x)}</span>`).join("")}</div>` : "";
+}
+
+function renderTopPick(s) {
+  const st = s.status || {};
+  const tp = s.top_pick;
+  const times = (st.top_pick_times || ["10:30", "13:30"]).map(etToLocal).join(" and ");
+  $("tpsub").textContent = `deep review by Claude${st.web_search ? " with web search" : ""} · runs at ${times} on market days`;
+  $("rerunpick").disabled = !st.ai_enabled || st.top_pick_running || st.top_pick_queued;
+  $("rerunpick").textContent = st.top_pick_running ? "Reviewing…" : st.top_pick_queued ? "Queued…" : "Re-run top pick";
+  const tpBusy = busy(st.top_pick_queued, st.top_pick_running, st.last_top_pick, "researching the Top Pick", "2–5 min");
+  if (tpBusy) $("tpsub").innerHTML = tpBusy;
+  if (!tp) {
+    $("toppick").innerHTML = `<div class="empty">${st.top_pick_running ? "Deep review running now (2–5 minutes)…" :
+      `The first Top Pick is chosen at ${esc(times.split(" and ")[0])} on the next market day, or press “Re-run top pick”.`}</div>`;
+    return;
+  }
+  const when = `${tp.slot === "manual" ? "Manual review" : "Scheduled review"} ${dfmt(tp.at)}`;
+  const earlier = (s.top_pick_today || []).map((e) => `${tfmt(e.at)}: ${e.decision === "buy" ? esc(e.symbol) : "no buy"}`).join(" · ");
+  const sources = (tp.sources || []).map((c) => `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc((c.title || c.url).slice(0, 60))}</a>`).join("");
+  const ru = tp.runner_up ? `<div class="tp-foot"><b>Runner-up:</b> ${esc(tp.runner_up.symbol)}: ${esc(tp.runner_up.reason)}</div>` : "";
+  const foot = `${tp.web_findings ? `<div class="tp-foot"><b>Web check:</b> ${esc(tp.web_findings)}</div>` : ""}
+    ${sources ? `<div class="tp-foot">Sources: ${sources}</div>` : ""}${ru}
+    <div class="tp-foot">${esc(when)} · ${esc(tp.model || "")}${earlier ? " · Earlier today: " + earlier : ""}</div>`;
+  if (tp.decision !== "buy") {
+    $("toppick").innerHTML = `<div class="tp"><div class="tp-head"><span class="tp-badge none">NO BUY RIGHT NOW</span></div>
+      <div class="tp-headline">${esc(tp.headline || "Nothing on the list is worth buying at these prices.")}</div>
+      <p>${esc(tp.no_buy_reason || tp.why_now)}</p>${foot}</div>`;
+    return;
+  }
+  const plan = tp.plan || {};
+  const mid = (plan.entry_low + plan.entry_high) / 2;
+  const rr = plan.stop && plan.target ? ((plan.target - mid) / (mid - plan.stop)).toFixed(1) : null;
+  const since = tp.price_at_pick && tp.price ? tp.price / tp.price_at_pick - 1 : null;
+  const inZone = tp.price != null && tp.price >= plan.entry_low && tp.price <= plan.entry_high;
+  const zoneNote = tp.price == null ? "" : inZone ? `<span class="up">In the buy zone now</span>` :
+    tp.price > plan.entry_high ? `<span class="down">Above the buy zone; wait for a pullback</span>` : `<span class="down">Below the buy zone; check what changed</span>`;
+  const list = (xs) => xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<span class="meta">–</span>`;
+  $("toppick").innerHTML = `<div class="tp">
+    <div class="tp-head"><span class="tp-badge">BUY</span>
+      <span class="tp-sym">${esc(tp.symbol)}</span><span class="meta">${esc(tp.name || "")}</span>
+      <span class="dots" title="Conviction ${tp.conviction}/5">${"●".repeat(tp.conviction || 0)}${"○".repeat(5 - (tp.conviction || 0))}</span>
+      <span class="spacer"></span>
+      <span><b>${money(tp.price)}</b> <span class="${cls(tp.day_chg)}">${pct(tp.day_chg)} today</span></span>
+      <button class="btn-trade" data-trade="${esc(tp.symbol)}" data-src="top">Trade</button></div>
+    <div class="tp-headline">${esc(tp.headline)}</div>
+    <div class="plan">
+      <div><span class="l">Buy zone</span><span class="v">${money(plan.entry_low)}–${plan.entry_high != null ? Number(plan.entry_high).toFixed(2) : "–"}</span></div>
+      <div><span class="l">Stop</span><span class="v down">${money(plan.stop)}</span></div>
+      <div><span class="l">Target</span><span class="v up">${money(plan.target)}</span></div>
+      <div><span class="l">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
+    </div>
+    <div class="meta" style="margin:-6px 0 12px">${zoneNote} · Picked at ${money(tp.price_at_pick)} (<span class="${cls(since)}">${pct(since)}</span> since) · Horizon ${esc(tp.horizon || "–")}</div>
+    <p>${esc(tp.why_now)}</p>
+    <div class="tp-cols">
+      <div><h4>Bull case</h4>${list(tp.bull_case)}</div>
+      <div><h4>Bear case</h4>${list(tp.bear_case)}</div>
+      <div><h4>What would prove it wrong</h4>${esc(tp.invalidation || "–")}</div>
+    </div>
+    ${deepFacts(tp.deep)}${foot}
+  </div>`;
+}
+
+function render(s) {
+  renderTopPick(s);
+  const st = s.status || {};
+  renderStatus(st, s);
+  $("source").innerHTML = busy(st.ai_queued, st.ai_running, st.last_ai, "re-ranking the top 10", "2–4 min") || esc(s.picks_source === "ai"
+    ? `ranked by Claude (${st.ai_model || "AI"}) from the screen's top 25`
+    : s.picks_source === "quant" ? "ranked by the quant screen (no AI write-ups yet)" : "");
+  const picks = s.picks || [];
+  $("picks").innerHTML = picks.length ? picks.map(pickCard).join("")
+    : `<div class="empty">No picks yet. The first run loads a year of prices for every US stock and company profiles, which takes ~30–40 minutes. This page updates itself.</div>`;
+
+  const q = s.quant || [];
+  $("quant").innerHTML = q.length ? `<thead><tr><th>#</th><th>Stock</th><th>Score</th><th>Price</th><th>Today</th>
+    <th>1 mo</th><th>3 mo</th><th>6 mo</th><th>From high</th><th>RSI</th><th>Notes</th></tr></thead><tbody>` +
+    q.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.symbol)}</b> <span class="meta">${esc((r.sector || "").slice(0, 22))}</span></td>
+      <td>${Math.round(r.score)}</td><td>${money(r.price)}</td><td class="${cls(r.day_chg)}">${pct(r.day_chg)}</td>
+      <td class="${cls(r.r1m)}">${pct(r.r1m, 0)}</td><td class="${cls(r.r3m)}">${pct(r.r3m, 0)}</td><td class="${cls(r.r6m)}">${pct(r.r6m, 0)}</td>
+      <td>${pct(r.off_high, 0)}</td><td>${r.rsi}</td><td class="meta" style="text-align:left">${esc([...(r.flags || []), r.earnings ? "earnings " + r.earnings : ""].filter(Boolean).join("; "))}</td></tr>`).join("") + "</tbody>"
+    : `<tbody><tr><td class="meta" style="text-align:center;padding:20px">Waiting for the first scan…</td></tr></tbody>`;
+}
+
+async function load() {
+  try {
+    const r = await fetch("api/state", {cache: "no-store"});
+    if (r.ok) { lastState = await r.json(); render(lastState); }
+  } catch (e) { /* keep last view */ }
+}
+
+$("rerunpick").addEventListener("click", async () => {
+  if (!confirm("Run the deep Top Pick review now? It takes 2-5 minutes and costs roughly $0.30-0.60.")) return;
+  $("rerunpick").disabled = true;
+  $("rerunpick").textContent = "Queued…";
+  await fetch("api/toppick", {method: "POST"});
+  load();
+});
+
+$("reanalyze").addEventListener("click", async () => {
+  $("reanalyze").disabled = true;
+  $("reanalyze").textContent = "Queued…";
+  await fetch("api/reanalyze", {method: "POST"});
+  load();
+});
+
+// ======================= trading =======================
+let lastState = null, port = null, tradePin = "", tdCtx = null, tdQuote = null;
+const num = (id) => { const v = parseFloat($(id).value); return isNaN(v) ? null : v; };
+const r2 = (x) => x == null ? "" : (x >= 1 ? x.toFixed(2) : x.toFixed(4));
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {cache: "no-store"});
+  let j = {};
+  try { j = await r.json(); } catch (e) { j = {ok: false, error: "Server error " + r.status}; }
+  if (!r.ok && j.ok === undefined) j.ok = false;
+  return j;
+}
+
+function needPin(inputId) {
+  if (!port || !port.pin_required) return "";
+  const v = inputId ? $(inputId).value : "";
+  if (v) tradePin = v;
+  if (!tradePin) tradePin = prompt("Trading PIN") || "";
+  return tradePin;
+}
+
+let openCmp = new Set();
+async function loadPortfolio() {
+  document.querySelectorAll("details.cmp[open]").forEach((d) => openCmp.add(d.id));
+  document.querySelectorAll("details.cmp:not([open])").forEach((d) => openCmp.delete(d.id));
+  const j = await api("api/trade/portfolio");
+  if (j.ok === false) { $("portfolio").innerHTML = `<div class="banner">${esc(j.error || "Could not load your account.")}</div>`; return; }
+  port = j;
+  const m = j.mode;
+  $("modebadge").hidden = false; $("modebadge").textContent = m === "paper" ? "PAPER" : "LIVE MONEY"; $("modebadge").className = "mode " + m;
+  $("acctsub").textContent = m === "paper" ? "Alpaca paper trading (simulated money)" : "Alpaca LIVE account (real money)";
+  const a = j.account;
+  const tiles = `<div class="tiles">
+    <div class="tile"><div class="l">Equity</div><div class="v">${money(a.equity)}</div></div>
+    <div class="tile"><div class="l">Today</div><div class="v ${cls(a.day_pl)}">${a.day_pl >= 0 ? "+" : "−"}${money(Math.abs(a.day_pl))}</div></div>
+    <div class="tile"><div class="l">Buying power</div><div class="v">${money(a.buying_power)}</div></div>
+    <div class="tile"><div class="l">Cash</div><div class="v">${money(a.cash)}</div></div></div>`;
+  const ex = (x) => x ? money(x.price) + (x.limit ? ` <span class="meta">(lim ${money(x.limit)})</span>` : "") : `<span class="meta">none</span>`;
+  const mg = j.manager || {};
+  const mgLine = `<div class="rowbtn note" style="margin:0 0 8px">
+    <span>Exit manager: ${mg.enabled ? `<b class="up">on</b> · checks every ${(lastState && lastState.status.scan_minutes) || 15} min while open (last ${ago(mg.last_check)})` : "<b>off</b>"}
+    ${mg.review_enabled ? ` · AI review daily at ${esc(etToLocal(mg.review_time_et || "12:00"))} (last ${ago(mg.last_review)})` : ""}</span>
+    ${busy(mg.review_queued, mg.review_running, mg.last_review, "reviewing your positions", "1 min")}
+    ${mg.review_enabled ? `<button class="btn-sm" id="reviewnow" ${mg.review_running || mg.review_queued ? "disabled" : ""}>${mg.review_running ? "Reviewing…" : mg.review_queued ? "Queued…" : "Review positions now"}</button>` : ""}</div>`;
+  const pos = j.positions.length ? `<div class="tablewrap"><table><thead><tr><th>Stock</th><th>Shares</th><th>Avg cost</th><th>Price</th><th>P&amp;L</th><th>Gain</th><th>Stop</th><th>Target</th><th>Recommend</th><th>Auto</th><th></th></tr></thead><tbody>` +
+    j.positions.map((p) => {
+      const c = (j.compare || []).find((x) => x.symbol === p.symbol);
+      const ai = c && c.ai;
+      const rec = !ai ? `<span class="meta" title="Claude hasn't compared this holding yet">–</span>`
+        : ai.verdict === "swap" ? `<span class="rec swap" data-cmp="${esc(p.symbol)}" title="${esc(ai.reason)}">Swap → ${esc(ai.swap_to)}</span>`
+        : `<span class="rec" data-cmp="${esc(p.symbol)}" style="cursor:pointer" title="${esc(ai.reason)}">Hold</span>`;
+      const notes = [...(p.flags || []).map((f) => `<span class="msg-warn">${esc(f)}</span>`),
+        p.note ? `${esc(p.note.text)} <span class="meta">(${ago(p.note.at)})</span>` : ""].filter(Boolean).join(" · ");
+      return `<tr><td><b>${esc(p.symbol)}</b></td><td>${p.qty}</td><td>${money(p.avg)}</td><td>${money(p.price)} <span class="meta ${cls(p.day_pct)}">${pct(p.day_pct)}</span></td>
+      <td class="${cls(p.pl)}">${p.pl >= 0 ? "+" : "−"}${money(Math.abs(p.pl))} (${pct(p.pl_pct)})</td>
+      <td class="${cls(p.gain_R)}" title="Gain measured in R (R = buy price − original stop${p.initial_stop ? " $" + p.initial_stop.toFixed(2) : ""})">${p.gain_R != null ? (p.gain_R >= 0 ? "+" : "") + p.gain_R.toFixed(1) + "R" : "–"}</td>
+      <td>${ex(p.stop)}</td><td>${ex(p.target)}</td><td>${rec}</td>
+      <td><input type="checkbox" data-auto="${esc(p.symbol)}" ${p.auto ? "checked" : ""} title="Let the exit manager and AI review adjust (or sell) this position"></td>
+      <td><button class="btn-sm" data-exits="${esc(p.symbol)}">Edit exits</button><button class="btn-sm btn-danger" data-sell="${esc(p.symbol)}">Sell now</button></td></tr>` +
+      (notes ? `<tr><td colspan="11" class="note" style="text-align:left;white-space:normal;padding-top:0">${notes}</td></tr>` : "");
+    }).join("") +
+    `</tbody></table></div>` : `<div class="note">No positions yet.</div>`;
+  const pend = j.pending.length ? `<h3>Buy orders waiting to fill</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Shares</th><th>Limit</th><th>Stop</th><th>Target</th><th>Lasts</th><th>Status</th><th></th></tr></thead><tbody>` +
+    j.pending.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${o.qty}${+o.filled_qty ? ` <span class="meta">(${o.filled_qty} filled)</span>` : ""}</td><td>${money(+o.limit_price)}</td>
+      <td>${ex(o.stop)}</td><td>${ex(o.target)}</td><td>${o.auto_cancel ? "Today" : "Until canceled"}</td><td>${esc(o.status)}</td>
+      <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="buy order for ${esc(o.symbol)} (and its stop/target)">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` : "";
+  const other = j.other_orders.length ? `<h3>Other open orders</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Side</th><th>Type</th><th>Shares</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody>` +
+    j.other_orders.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${esc(o.side)}</td><td>${esc(o.type)}</td><td>${o.qty}</td><td>${money(+(o.limit_price || o.stop_price))}</td><td>${esc(o.status)}</td>
+      <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="${esc(o.type)} ${esc(o.side)} order for ${esc(o.symbol)}">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` : "";
+  const logs = j.log.length ? `<details style="margin-top:10px"><summary class="note" style="cursor:pointer">Recent order &amp; exit-manager activity</summary><div class="note">` +
+    j.log.map((l) => {
+      const what = {auto_exit: "Exit rules", ai_exit: "AI review", buy: "Buy", edit_exits: "Edit exits", sell_now: "Sell now",
+        cancel: "Cancel", auto_cancel: "End-of-day cancel", auto_manage: "Auto-manage", auto_cancel_skip: "End-of-day"}[l.action] || l.action;
+      const chg = l.details && l.details.stop && Array.isArray(l.details.stop) && l.details.stop[0] !== l.details.stop[1]
+        ? ` stop ${money(l.details.stop[0])}→${money(l.details.stop[1])}` : "";
+      const tch = l.details && l.details.target && Array.isArray(l.details.target) && l.details.target[0] !== l.details.target[1]
+        ? ` target ${money(l.details.target[0])}→${money(l.details.target[1])}` : "";
+      return `${new Date(l.at).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})} · <b>${esc(what)}</b> ${esc(l.symbol || "")}${chg}${tch} · ${l.error ? `<span class="msg-err">${esc(l.error)}</span>` : esc(typeof l.result === "string" ? l.result : (l.result && l.result.status) || "ok")}`;
+    }).join("<br>") + `</div></details>` : "";
+  const sw = j.swaps || {};
+  let swHtml = "";
+  if (mg.swaps_enabled && j.positions.length) {
+    const fmtPct = (x, d = 1) => x == null ? "–" : pct(x, d);
+    const sets = (j.compare || []).map((c) => {
+      const ai = c.ai;
+      // show only the holding and, if Claude recommends a swap, the stock it recommends
+      const pick = ai && ai.verdict === "swap" ? c.candidates.find((r) => r.symbol === ai.swap_to) : null;
+      const shown = pick ? [pick] : [];
+      const all = [c.holding, ...shown];
+      const best = (k, dir) => { const v = all.map((r) => r[k]).filter((x) => x != null); return v.length ? (dir > 0 ? Math.max(...v) : Math.min(...v)) : null; };
+      const B = {score: best("score", 1), upside: best("upside", 1), downside: best("downside", 1), rr_now: best("rr_now", 1), r3m: best("r3m", 1), r1m: best("r1m", 1), atr_pct: best("atr_pct", -1)};
+      const cell = (r, k, txt) => `<td class="${all.length > 1 && r[k] != null && r[k] === B[k] ? "best" : ""}">${txt}</td>`;
+      const row = (r, held) => `<tr class="${held ? "held" : ""}"><td><b>${esc(r.symbol)}</b>${r.reviewed === false ? ` <span title="Screen numbers only: no analyst/news review yet">⚠</span>` : ""}<div class="meta">${esc((r.name || "").slice(0, 24))}</div></td>
+        <td>${esc(r.source)}${r.conviction ? ` <span class="dots">${"●".repeat(r.conviction)}</span>` : ""}</td>
+        ${cell(r, "score", r.score != null ? Math.round(r.score) : "–")}<td>${money(r.price)}</td>
+        ${cell(r, "upside", fmtPct(r.upside))}${cell(r, "downside", fmtPct(r.downside))}
+        ${cell(r, "rr_now", r.rr_now != null ? r.rr_now.toFixed(1) + " : 1" : "–")}
+        ${cell(r, "r1m", fmtPct(r.r1m, 0))}${cell(r, "r3m", fmtPct(r.r3m, 0))}
+        <td>${r.above_50d ? "↑50d" : "↓50d"} ${r.above_200d ? "↑200d" : "↓200d"}</td><td>${r.rsi ?? "–"}</td>
+        ${cell(r, "atr_pct", r.atr_pct != null ? (r.atr_pct * 100).toFixed(1) + "%" : "–")}<td>${esc(r.earnings || "–")}</td>
+        <td>${held ? (r.gain_R != null ? `<span class="${cls(r.gain_R)}">${r.gain_R >= 0 ? "+" : ""}${r.gain_R.toFixed(1)}R</span>` : "") : `<button class="btn-trade btn-sm" data-swap="${esc(c.symbol)}" data-to="${esc(r.symbol)}">Swap into</button>`}</td></tr>`;
+      const verdict = ai ? `<div class="verdict ${ai.verdict === "swap" ? "swap" : ""}"><b>Claude: ${ai.verdict === "swap" ? `Swap → ${esc(ai.swap_to)}` : "Hold"}</b>
+          <span class="dots" title="Confidence ${ai.confidence}/5">${"●".repeat(ai.confidence)}${"○".repeat(5 - ai.confidence)}</span>
+          ${ai.verdict === "swap" && !ai.candidate_reviewed ? ` <span class="msg-warn">⚠ ${esc(ai.swap_to)} hasn't had a news review; check it before buying.</span>` : ""}
+          <div>${esc(ai.reason)}</div>
+          ${ai.holding_outlook ? `<div class="note"><b>${esc(c.symbol)}:</b> ${esc(ai.holding_outlook)}</div>` : ""}
+          ${ai.candidate_edge ? `<div class="note"><b>${esc(ai.swap_to)}:</b> ${esc(ai.candidate_edge)}</div>` : ""}
+          ${ai.ai_input ? `<details><summary class="note" style="cursor:pointer">Show exactly what Claude saw</summary><pre class="raw">${esc(JSON.stringify(ai.ai_input, null, 1))}</pre></details>` : ""}</div>`
+        : `<div class="verdict note">Claude hasn't compared this holding yet. Press "Ask Claude to compare now".</div>`;
+      const label = ai ? (ai.verdict === "swap" ? `Claude: <span class="rec swap">Swap → ${esc(ai.swap_to)}</span>` : `Claude: <span class="rec">Hold</span>`) : "";
+      const table = ai ? `<div class="tablewrap"><table><thead><tr><th>Stock</th><th>Source</th><th>Score</th><th>Price</th><th>Upside to target</th><th>Downside to stop</th><th>Reward : risk now</th><th>1 mo</th><th>3 mo</th><th>Trend</th><th>RSI</th><th>Daily range</th><th>Earnings</th><th></th></tr></thead>
+        <tbody>${row(c.holding, true)}${shown.map((r) => row(r, false)).join("")}</tbody></table></div>` : "";
+      return `<details class="cmp" id="cmp-${esc(c.symbol)}"><summary><b>${esc(c.symbol)}</b> ${label ? "· " + label : "· not checked yet"}</summary>${verdict}${table}</details>`;
+    }).join("");
+    const swBusy = busy(mg.swaps_queued, mg.swaps_running, sw.at, "comparing your holdings", "1–2 min");
+    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"}</span></h3>
+      ${swBusy}
+      <button class="btn-sm" id="swapcheck" ${mg.swaps_running || mg.swaps_queued ? "disabled" : ""}>${mg.swaps_running ? "Comparing…" : mg.swaps_queued ? "Queued…" : "Ask Claude to compare now"}</button></div>
+      ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
+      <div class="note">Claude checks each holding against the top 10, the Top Pick and its 3 best same-industry stocks. Below: the holding and, only if Claude recommends a swap, the stock to swap into (⚠ = screen numbers only, not yet news-reviewed). Numbers stay live; the verdict updates daily after 9:00am or on request.</div>
+      ${sets || `<div class="note">${esc(j.compare_error || "Waiting for the first ranking.")}</div>`}
+      <div class="note" style="margin-top:6px">Nothing is sold or bought until you press Swap into and then place the buy.</div></div>`;
+  }
+  const al = j.alerts || {};
+  const alHtml = al.enabled ? `<div class="alertline rowbtn"><span>📱 Phone alerts: in the <b>ntfy</b> app, subscribe to <code>${esc(al.topic)}</code>
+      ${al.email ? ` · email copies to ${esc(al.email)}` : " · no email set"}${al.recent && al.recent.length ? ` · last: “${esc(al.recent[al.recent.length - 1].title)}” ${ago(al.recent[al.recent.length - 1].at)}` : ""}</span>
+      <button class="btn-sm" id="testalert">Send test alert</button></div>` : "";
+  $("portfolio").innerHTML = tiles + alHtml + mgLine + pos + swHtml + pend + other + logs;
+  if ($("testalert")) $("testalert").onclick = async () => {
+    const r = await api("api/alerts/test", {pin: needPin()});
+    if (r.ok === false && r.error) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
+    alert(r.ok ? "Test alert sent. Check the ntfy app (and your email in a minute)." : "Sending failed; check the topic and try again.");
+  };
+  openCmp.forEach((id) => { const d = document.getElementById(id); if (d) d.open = true; });
+  if ($("swapcheck")) $("swapcheck").onclick = async () => {
+    if (!confirm("Ask Claude to compare each holding with its alternatives? Takes about a minute (a few cents).")) return;
+    const r = await api("api/trade/swapcheck", {pin: needPin()});
+    if (r.ok === false) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
+    loadPortfolio(); load();
+  };
+  if ($("reviewnow")) $("reviewnow").onclick = async () => {
+    if (!confirm("Run the AI position review now? Claude may tighten stops, move targets or sell positions that have Auto checked.")) return;
+    const r = await api("api/trade/review", {pin: needPin()});
+    if (r.ok === false) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
+    loadPortfolio(); load();
+  };
+}
+
+async function loadScorecard() {
+  const j = await api("api/trade/scorecard");
+  if (j.ok === false) { $("scorecard").innerHTML = `<div class="note">${esc(j.error || "Scorecard unavailable.")}</div>`; return; }
+  const vs = j.vs_spy, st = j.stats || {};
+  $("scsub").textContent = vs ? `since ${vs.start} · ${j.mode === "paper" ? "paper account" : "LIVE account"}` : "starts with your first trade";
+  const sign = (x) => (x >= 0 ? "+" : "−") + money(Math.abs(x));
+  const tiles = `<div class="tiles">
+    <div class="tile"><div class="l">Your account</div><div class="v ${cls(vs && vs.account_return)}">${vs ? pct(vs.account_return) : "–"}</div></div>
+    <div class="tile"><div class="l">S&amp;P 500 (SPY), same period</div><div class="v ${cls(vs && vs.spy_return)}">${vs ? pct(vs.spy_return) : "–"}</div></div>
+    <div class="tile"><div class="l">Difference</div><div class="v ${cls(vs && vs.difference)}">${vs ? (vs.difference >= 0 ? "+" : "") + (vs.difference * 100).toFixed(1) + " pts" : "–"}</div>
+      ${vs ? `<div class="note">SPY would be worth ${money(vs.spy_equivalent)}</div>` : ""}</div>
+    <div class="tile"><div class="l">Closed trades</div><div class="v">${st.count || 0}${st.count ? ` <span class="note">· ${(st.win_rate * 100).toFixed(0)}% wins</span>` : ""}</div>
+      ${st.count ? `<div class="note">Realized ${sign(st.total_pnl)}${st.avg_r != null ? ` · avg ${st.avg_r >= 0 ? "+" : ""}${st.avg_r}R` : ""}</div>` : ""}</div></div>`;
+  const tr = (j.trades || []).length ? `<h3>Closed trades</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Exit reason</th><th>Bought</th><th>Sold</th><th>Days</th><th>Buy</th><th>Sell</th><th>P&amp;L</th><th>R</th><th>Managed</th></tr></thead><tbody>` +
+    j.trades.map((t) => `<tr><td><b>${esc(t.symbol)}</b></td><td>${esc(t.reason)}</td><td>${esc(t.entry_time.slice(5, 10))}</td><td>${esc(t.exit_time.slice(5, 10))}</td><td>${t.days}</td>
+      <td>${money(t.entry)}</td><td>${money(t.exit)}</td><td class="${cls(t.pnl)}">${sign(t.pnl)} (${pct(t.pnl_pct)})</td>
+      <td class="${cls(t.r_mult)}">${t.r_mult != null ? (t.r_mult >= 0 ? "+" : "") + t.r_mult.toFixed(1) + "R" : "–"}</td><td>${t.managed ? "yes" : ""}</td></tr>`).join("") + `</tbody></table></div>` : `<div class="note">No closed trades yet. Results appear here as positions are sold.</div>`;
+  const ai = (j.ai_decisions || []).length ? `<h3>Were the AI's sells and swaps right?</h3><div class="tablewrap"><table><thead><tr><th>Date</th><th>Decision</th><th>Sold at</th><th>Now</th><th>Since then</th><th>Result</th></tr></thead><tbody>` +
+    j.ai_decisions.map((d) => `<tr><td>${esc(d.at.slice(5, 10))}</td><td>${d.kind === "Swap" ? `Swap ${esc(d.symbol)} → ${esc(d.to || "?")}` : `AI sold ${esc(d.symbol)}`}</td>
+      <td>${money(d.sold_at)}</td><td>${money(d.now)}</td><td class="${cls(d.change_since)}">${pct(d.change_since)}</td>
+      <td>${d.kind === "Swap" ? (d.edge != null ? `<span class="${cls(d.edge)}">${d.edge >= 0 ? "Helped" : "Hurt"}: ${esc(d.to)} ${pct(d.to_change)} vs ${esc(d.symbol)} ${pct(d.change_since)}</span>` : "replacement not bought")
+        : (d.effect != null ? `<span class="${cls(d.effect)}">${d.effect >= 0 ? "Saved" : "Cost"} ${money(Math.abs(d.effect))}</span>` : "–")}</td></tr>`).join("") + `</tbody></table></div>` : "";
+  $("scorecard").innerHTML = tiles + tr + ai;
+}
+
+function findCtx(sym) {
+  const s = lastState || {};
+  const tp = s.top_pick;
+  if (tp && tp.symbol === sym && tp.plan) return {plan: tp.plan, earnings: null};
+  const p = (s.picks || []).find((x) => x.symbol === sym);
+  return p ? {plan: p.plan, earnings: p.earnings} : null;
+}
+
+async function refreshQuote() {
+  const sym = $("tdSym").value.trim().toUpperCase();
+  $("tdSymTitle").textContent = sym;
+  if (!sym) { $("tdQuote").textContent = "Enter a symbol."; return; }
+  $("tdQuote").textContent = "Getting live quote…";
+  const j = await api("api/trade/quote?symbol=" + encodeURIComponent(sym));
+  if (j.ok === false) { tdQuote = null; $("tdQuote").innerHTML = `<span class="msg-err">${esc(j.error)}</span>`; return; }
+  tdQuote = j.quote;
+  const t = tdQuote.trade_time ? new Date(tdQuote.trade_time).toLocaleTimeString([], {hour: "numeric", minute: "2-digit", second: "2-digit"}) : "";
+  $("tdQuote").innerHTML = `Live (IEX): bid <b>${money(tdQuote.bid)}</b> · ask <b>${money(tdQuote.ask)}</b> · last <b>${money(tdQuote.last)}</b> <span class="meta">${t}</span> <a href="#" id="tdRefresh">refresh</a>`;
+  $("tdRefresh").onclick = (e) => { e.preventDefault(); refreshQuote(); };
+}
+
+function invalidatePreview() { $("tdPlace").disabled = true; $("tdPreview").innerHTML = ""; }
+
+function sizeFromRisk() {
+  const risk = num("tdRisk"), lim = num("tdLimit"), stop = num("tdStop");
+  if (risk && lim && stop && lim > stop) $("tdQty").value = Math.max(1, Math.floor(risk / (lim - stop)));
+}
+
+function openTrade(sym, budget) {
+  tdCtx = sym ? findCtx(sym) : null;
+  $("tdSym").value = sym || "";
+  $("tdSym").readOnly = !!sym;
+  const pl = tdCtx && tdCtx.plan;
+  $("tdLimit").value = pl ? r2(pl.entry_high) : "";
+  $("tdStop").value = pl ? r2(pl.stop) : "";
+  $("tdTarget").value = pl ? r2(pl.target) : "";
+  $("tdQty").value = ""; $("tdRisk").value = ""; $("tdUseSL").checked = false; $("tdSL").disabled = true; $("tdSL").value = "";
+  document.querySelector('input[name="tdEntry"][value="day"]').checked = true;
+  $("tdPlan").innerHTML = pl ? `Plan: buy zone ${money(pl.entry_low)}–${r2(pl.entry_high)} · stop ${money(pl.stop)} · target ${money(pl.target)}${tdCtx.earnings ? " · earnings " + esc(tdCtx.earnings) : ""}` : "";
+  $("tdMode").textContent = port && port.mode === "LIVE" ? "LIVE MONEY" : "PAPER";
+  $("tdMode").className = "mode " + (port ? port.mode : "paper");
+  $("tdPinRow").hidden = !(port && port.pin_required);
+  $("tdPin").value = tradePin;
+  invalidatePreview();
+  $("tradeDlg").showModal();
+  if (budget && num("tdLimit")) {
+    $("tdQty").value = Math.max(0, Math.floor(budget / num("tdLimit")));
+    $("tdPlan").insertAdjacentHTML("beforeend", `<div class="msg-ok">Sale done. Shares set to fit the ~${money(budget)} it freed up.</div>`);
+  }
+  if (sym) refreshQuote(); else { $("tdQuote").textContent = "Enter a symbol, then press Preview."; $("tdSymTitle").textContent = ""; }
+}
+
+function orderBody() {
+  return {symbol: $("tdSym").value.trim().toUpperCase(), qty: num("tdQty"), limit: num("tdLimit"), stop: num("tdStop"),
+    target: num("tdTarget"), use_stop_limit: $("tdUseSL").checked, stop_limit: num("tdSL"),
+    entry: document.querySelector('input[name="tdEntry"]:checked').value};
+}
+
+async function doPreview() {
+  $("tdPreview").innerHTML = `<div class="pv">Checking…</div>`;
+  const j = await api("api/trade/preview", orderBody());
+  if (j.ok === false && !j.errors) { $("tdPreview").innerHTML = `<div class="pv msg-err">${esc(j.error)}</div>`; return; }
+  if (j.quote && j.quote.last) { tdQuote = j.quote; }
+  const n = j.numbers || {};
+  const li = (xs, c) => xs && xs.length ? `<ul>${xs.map((x) => `<li class="${c}">${esc(x)}</li>`).join("")}</ul>` : "";
+  $("tdPreview").innerHTML = `<div class="pv">
+    ${n.cost != null ? `<div class="kv">
+      <span>Cost</span><span><b>${money(n.cost)}</b></span><span>Of buying power</span><span>${n.pct_buying_power ?? "–"}%</span>
+      <span>Loss if stop hits</span><span class="down">${n.risk != null ? "−" + money(n.risk) : "no stop"}</span><span>Of account</span><span>${n.risk_pct_equity != null ? n.risk_pct_equity + "%" : "–"}</span>
+      <span>Gain at target</span><span class="up">${n.reward != null ? "+" + money(n.reward) : "no target"}</span><span>Reward : risk</span><span>${n.reward_risk != null ? n.reward_risk + " : 1" : "–"}</span>
+    </div>` : ""}
+    ${li(j.errors, "msg-err")}${li(j.warnings, "msg-warn")}${li(j.info, "meta")}</div>`;
+  $("tdPlace").disabled = !j.ok;
+  $("tdPlace").textContent = j.ok ? `Place ${j.mode === "paper" ? "paper " : "LIVE "}order` : "Place order";
+}
+
+async function doPlace() {
+  const body = orderBody();
+  body.pin = needPin("tdPin");
+  $("tdPlace").disabled = true; $("tdPlace").textContent = "Sending…";
+  const j = await api("api/trade/place", body);
+  if (j.ok === false) {
+    if (j.pin_required) tradePin = "";
+    $("tdPreview").insertAdjacentHTML("beforeend", `<div class="pv msg-err">${esc(j.error)}</div>`);
+    $("tdPlace").textContent = "Place order"; $("tdPlace").disabled = false; return;
+  }
+  $("tdPreview").innerHTML = `<div class="pv msg-ok">Order sent: ${esc(j.order.symbol)} ${esc(j.order.qty)} shares, limit ${money(+j.order.limit_price)} · status: ${esc(j.order.status)}</div>`;
+  $("tdPlace").textContent = "Sent";
+  loadPortfolio();
+}
+
+function openExits(sym) {
+  const p = port.positions.find((x) => x.symbol === sym);
+  $("exSym").textContent = sym;
+  $("exInfo").textContent = `${p.qty} shares · avg ${money(p.avg)} · now ${money(p.price)}`;
+  $("exStop").value = p.stop ? r2(p.stop.price) : "";
+  $("exTarget").value = p.target ? r2(p.target.price) : "";
+  $("exUseSL").checked = !!(p.stop && p.stop.limit); $("exSL").disabled = !$("exUseSL").checked; $("exSL").value = p.stop && p.stop.limit ? r2(p.stop.limit) : "";
+  $("exPinRow").hidden = !port.pin_required; $("exPin").value = tradePin;
+  $("exMsg").textContent = "Changes replace the current stop/target orders for this stock.";
+  $("exitDlg").showModal();
+}
+
+async function saveExits() {
+  const body = {symbol: $("exSym").textContent, stop: num("exStop"), target: num("exTarget"),
+    use_stop_limit: $("exUseSL").checked, stop_limit: num("exSL"), pin: needPin("exPin")};
+  if (!body.stop && !confirm("No stop price: this removes your stop-loss. Continue?")) return;
+  $("exMsg").textContent = "Saving…";
+  const j = await api("api/trade/exits", body);
+  if (j.ok === false) { if (j.pin_required) tradePin = ""; $("exMsg").innerHTML = `<span class="msg-err">${esc(j.error)}</span>`; return; }
+  $("exMsg").innerHTML = `<span class="msg-ok">Saved.</span>`;
+  loadPortfolio();
+  setTimeout(() => $("exitDlg").close(), 800);
+}
+
+document.addEventListener("click", async (e) => {
+  const cm = e.target.closest("[data-cmp]");
+  if (cm) { const d = document.getElementById("cmp-" + cm.dataset.cmp); if (d) { d.open = true; d.scrollIntoView({behavior: "smooth", block: "start"}); } return; }
+  const t = e.target.closest("[data-trade],[data-exits],[data-sell],[data-cancel],[data-swap]");
+  if (!t) return;
+  if (t.dataset.swap) {
+    const p = port.positions.find((x) => x.symbol === t.dataset.swap);
+    const open = lastState && lastState.status && lastState.status.market_open;
+    if (!confirm(`Swap ${p.symbol} for ${t.dataset.to}?\n\nStep 1 (now): sell all ${p.qty} shares of ${p.symbol} at market and cancel its stop/target.\n` +
+      `Step 2: a buy form for ${t.dataset.to} opens, sized to the cash freed up. You review and place it yourself.` +
+      (open ? "" : "\n\nMarket is closed: the sale happens at the next open, so place the buy after it fills."))) return;
+    t.disabled = true; t.textContent = "Selling…";
+    const j = await api("api/trade/swap", {symbol: p.symbol, to: t.dataset.to, pin: needPin()});
+    if (j.ok === false) { if (j.pin_required) tradePin = ""; alert(j.error); t.disabled = false; t.textContent = "Swap…"; return; }
+    await loadPortfolio();
+    if (!j.sold) { alert(`Sell order for ${p.symbol} is placed${j.market_open ? " but hasn't filled yet" : " and will fill at the open"}. Open the ${t.dataset.to} buy form once it has.`); return; }
+    openTrade(t.dataset.to, Math.min(p.value, j.cash));   // size to the money the sale freed up
+    return;
+  }
+  if (t.dataset.trade) return openTrade(t.dataset.trade);
+  if (t.dataset.exits) return openExits(t.dataset.exits);
+  if (t.dataset.sell) {
+    const p = port.positions.find((x) => x.symbol === t.dataset.sell);
+    if (!confirm(`Sell all ${p.qty} shares of ${p.symbol} at market now${port.mode === "paper" ? " (paper)" : " (REAL MONEY)"}?\nIts stop and target orders are canceled first.` +
+      (lastState && lastState.status && !lastState.status.market_open ? "\nMarket is closed: it will sell at the next open." : ""))) return;
+    const j = await api("api/trade/sell", {symbol: p.symbol, pin: needPin()});
+    if (j.ok === false) { if (j.pin_required) tradePin = ""; alert(j.error); }
+    return loadPortfolio();
+  }
+  if (t.dataset.cancel) {
+    if (!confirm(`Cancel the ${t.dataset.what}?`)) return;
+    const j = await api("api/trade/cancel", {order_id: t.dataset.cancel, pin: needPin()});
+    if (j.ok === false) { if (j.pin_required) tradePin = ""; alert(j.error); }
+    return loadPortfolio();
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const t = e.target.closest("[data-auto]");
+  if (!t) return;
+  const j = await api("api/trade/auto", {symbol: t.dataset.auto, on: t.checked, pin: needPin()});
+  if (j.ok === false) { if (j.pin_required) tradePin = ""; alert(j.error); t.checked = !t.checked; }
+});
+
+$("neworder").onclick = () => openTrade("");
+$("tdCancel").onclick = () => $("tradeDlg").close();
+$("tdPreviewBtn").onclick = doPreview;
+$("tdPlace").onclick = doPlace;
+$("tdSym").addEventListener("change", () => { tdCtx = findCtx($("tdSym").value.trim().toUpperCase()); refreshQuote(); invalidatePreview(); });
+["tdLimit", "tdQty", "tdStop", "tdTarget", "tdSL", "tdUseSL"].forEach((id) => $(id).addEventListener("input", invalidatePreview));
+document.querySelectorAll('input[name="tdEntry"]').forEach((r) => r.addEventListener("change", invalidatePreview));
+["tdRisk", "tdLimit", "tdStop"].forEach((id) => $(id).addEventListener("input", () => { if (num("tdRisk")) sizeFromRisk(); }));
+$("tdUseSL").addEventListener("change", () => { $("tdSL").disabled = !$("tdUseSL").checked;
+  if ($("tdUseSL").checked && !$("tdSL").value && num("tdStop")) $("tdSL").value = r2(num("tdStop") * 0.99); });
+$("tdUseAsk").onclick = () => {
+  if (!tdQuote) return;
+  const {ask, last} = tdQuote;
+  // IEX sees one exchange; its ask can be far off when few sellers post there, so fall back to the last trade
+  const ref = ask && last && ask <= last * 1.01 ? ask : (last || ask);
+  if (ref) { $("tdLimit").value = r2(ref * 1.002); invalidatePreview(); sizeFromRisk(); }
+};
+$("exUseSL").addEventListener("change", () => { $("exSL").disabled = !$("exUseSL").checked;
+  if ($("exUseSL").checked && !$("exSL").value && num("exStop")) $("exSL").value = r2(num("exStop") * 0.99); });
+$("exClose").onclick = () => $("exitDlg").close();
+$("exSave").onclick = saveExits;
+
+load();
+loadPortfolio();
+loadScorecard();
+setInterval(loadScorecard, 120000);
+setInterval(load, 60000);
+setInterval(loadPortfolio, 30000);
+</script>
+</body>
+</html>

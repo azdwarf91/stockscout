@@ -1,0 +1,89 @@
+"""All settings come from environment variables (the .env file on the server)."""
+import os
+
+
+def _f(name, default):
+    v = os.environ.get(name, "").strip()
+    return float(v) if v else default
+
+
+def _i(name, default):
+    v = os.environ.get(name, "").strip()
+    return int(v) if v else default
+
+
+def _s(name, default=""):
+    return os.environ.get(name, default).strip()
+
+
+# --- Keys ---
+ALPACA_KEY_ID = _s("ALPACA_KEY_ID")
+ALPACA_SECRET_KEY = _s("ALPACA_SECRET_KEY")
+FINNHUB_API_KEY = _s("FINNHUB_API_KEY")
+ANTHROPIC_API_KEY = _s("ANTHROPIC_API_KEY")
+
+# --- Endpoints ---
+ALPACA_DATA_URL = _s("ALPACA_DATA_URL", "https://data.alpaca.markets")
+# Paper keys use the paper trading host for clock/assets. Nothing here ever places orders.
+ALPACA_TRADING_URL = _s("ALPACA_TRADING_URL", "https://paper-api.alpaca.markets")
+FINNHUB_URL = "https://finnhub.io/api/v1"
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+
+# --- Website ---
+SITE_USER = _s("SITE_USER", "me")
+SITE_PASSWORD = _s("SITE_PASSWORD")
+
+# --- Schedule ---
+SCAN_MINUTES = _i("SCAN_MINUTES", 15)            # quant re-rank while market is open
+AI_REFRESH_MINUTES = _i("AI_REFRESH_MINUTES", 180)  # AI top-10 write-ups while open (~3 a day)
+AI_MAX_CALLS_PER_DAY = _i("AI_MAX_CALLS_PER_DAY", 4)
+ANTHROPIC_MODEL = _s("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+
+# --- Junk filter ---
+MIN_PRICE = _f("MIN_PRICE", 5.0)
+MIN_DOLLAR_VOLUME = _f("MIN_DOLLAR_VOLUME", 20_000_000)   # 20-day average
+MIN_MARKET_CAP_M = _f("MIN_MARKET_CAP_M", 1000)           # in $ millions
+ALLOWED_TYPES = [t.strip() for t in _s("ALLOWED_TYPES", "Common Stock,REIT").split(",") if t.strip()]
+ALLOWED_EXCHANGES = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS"}
+MAX_PER_SECTOR = _i("MAX_PER_SECTOR", 3)
+
+# --- Sizes ---
+TOP_N = 10
+SHORTLIST_N = _i("SHORTLIST_N", 25)   # how many quant leaders the AI reviews
+
+DATA_DIR = _s("DATA_DIR", "/data")
+
+# --- Top Pick (deep review, one stock to buy) ---
+TOP_PICK_MODEL = _s("TOP_PICK_MODEL", "claude-opus-5-5")
+TOP_PICK_TIMES_ET = [t.strip() for t in _s("TOP_PICK_TIMES_ET", "10:30").split(",") if t.strip()]  # 7:30am PT
+TOP_PICK_MAX_PER_DAY = _i("TOP_PICK_MAX_PER_DAY", 2)
+TOP_PICK_WEB_SEARCH = _s("TOP_PICK_WEB_SEARCH", "true").lower() in ("1", "true", "yes")
+WEB_SEARCH_MAX_USES = _i("WEB_SEARCH_MAX_USES", 6)
+WEB_SEARCH_TOOL = _s("WEB_SEARCH_TOOL", "web_search_20250305")
+# SEC asks automated tools to identify themselves with a contact email
+SEC_USER_AGENT = _s("SEC_USER_AGENT", "StockScout personal research tool stockscout@example.com")
+
+# --- Trading (orders are placed only when you click) ---
+TRADING_ENABLED = _s("TRADING_ENABLED", "true").lower() in ("1", "true", "yes")
+TRADING_PIN = _s("TRADING_PIN")          # if set, required to place/change/cancel orders
+TRADING_MODE = "paper" if "paper" in ALPACA_TRADING_URL else "LIVE"
+BIG_ORDER_WARN_PCT = _f("BIG_ORDER_WARN_PCT", 25)   # warn (not block) above this % of buying power
+
+# --- Exit manager ---
+EXIT_MANAGER_ENABLED = _s("EXIT_MANAGER_ENABLED", "true").lower() in ("1", "true", "yes")
+POSITION_REVIEW_ENABLED = _s("POSITION_REVIEW_ENABLED", "true").lower() in ("1", "true", "yes")
+POSITION_REVIEW_TIME_ET = _s("POSITION_REVIEW_TIME_ET", "12:00")      # 9:00am PT
+POSITION_REVIEW_MODEL = _s("POSITION_REVIEW_MODEL", "claude-sonnet-5-5")
+SWAP_REVIEW_ENABLED = _s("SWAP_REVIEW_ENABLED", "true").lower() in ("1", "true", "yes")
+SWAP_REVIEW_MODEL = _s("SWAP_REVIEW_MODEL", "claude-sonnet-5-5")
+AI_AFTER_CLOSE = _s("AI_AFTER_CLOSE", "false").lower() in ("1", "true", "yes")   # extra write-up after the close
+
+# --- Alerts (ntfy.sh: phone push + optional email forwarding) ---
+NTFY_URL = _s("NTFY_URL", "https://ntfy.sh")
+NTFY_TOPIC = _s("NTFY_TOPIC")            # blank -> a private random topic is created and shown on the page
+ALERT_EMAIL = _s("ALERT_EMAIL")
+ALERTS_ENABLED = _s("ALERTS_ENABLED", "true").lower() in ("1", "true", "yes")
+SITE_DOMAIN = _s("SITE_DOMAIN")
+
+# --- Scorecard ---
+SCORECARD_START = _s("SCORECARD_START")   # YYYY-MM-DD; blank = date of the first fill

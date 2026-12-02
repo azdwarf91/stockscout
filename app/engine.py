@@ -1,0 +1,829 @@
+"""Background engine: keeps data fresh, re-ranks every SCAN_MINUTES during market hours,
+and asks Claude for write-ups every AI_REFRESH_MINUTES. Everything it shows lives in
+self.state, which the web server reads."""
+import copy
+import datetime as dt
+import json
+import logging
+import os
+import pickle
+import threading
+import time
+import traceback
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+from . import ai, alerts, config, exits, scorecard, scoring, swaps, toppick, trading
+from .clients import SEC, Alpaca, Finnhub
+
+log = logging.getLogger("engine")
+ET = ZoneInfo("America/New_York")
+UTC = dt.timezone.utc
+
+
+def now_utc():
+    return dt.datetime.now(UTC)
+
+
+def iso(t):
+    return t.isoformat() if t else None
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+class Engine:
+    def __init__(self, alpaca=None, finnhub=None, ai_runner=None, sec=None, claude_runner=None):
+        self.alpaca = alpaca or Alpaca()
+        self.finnhub = finnhub or Finnhub()
+        self.sec = sec or SEC()
+        self.ai_runner = ai_runner or ai.run
+        self.claude_runner = claude_runner  # None -> real API
+        self.lock = threading.Lock()
+        self.force_ai = False
+        self.force_top_pick = False
+        self.etf_feat = {}
+        self.feat_cache = {}
+        self.scored_rows = []
+        self.force_review = False
+        self.force_swaps = False
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+
+        self.universe = self._load_json("universe.json", {})      # sym -> {name, exchange, type}
+        self.profiles = self._load_json("profiles.json", {})      # sym -> {mcap, sector, name, at}
+        self.meta = self._load_json("meta.json", {})
+        self.enrich_cache = {}
+        self.earnings = {}                                         # sym -> next date
+        self.earnings_at = None
+        self.history = self._load_pickle("history.pkl", {})       # sym -> dict of arrays
+        self.shortlist = []
+        self.spy_feat = None
+        self.clock = {}
+        self.state = self._load_json("state.json", None) or {
+            "status": {}, "picks": [], "picks_source": None, "market_note": "",
+            "quant": [], "spy": None}
+        self.state.setdefault("status", {})["errors"] = []
+        # nothing is running at startup; clear "busy" flags that may have been saved mid-run
+        for k in ("ai_running", "top_pick_running", "review_running", "swaps_running", "history_progress",
+                  "ai_queued", "top_pick_queued", "review_queued", "swaps_queued"):
+            self.state["status"].pop(k, None)
+
+    # ------------------------------------------------------------ persistence
+    def _path(self, name):
+        return os.path.join(config.DATA_DIR, name)
+
+    def _load_json(self, name, default):
+        try:
+            with open(self._path(name)) as fh:
+                return json.load(fh)
+        except Exception:
+            return default
+
+    def _save_json(self, name, obj):
+        tmp = self._path(name + ".tmp")
+        with open(tmp, "w") as fh:
+            json.dump(obj, fh, default=str)
+        os.replace(tmp, self._path(name))
+
+    def _load_pickle(self, name, default):
+        try:
+            with open(self._path(name), "rb") as fh:
+                return pickle.load(fh)
+        except Exception:
+            return default
+
+    def _save_pickle(self, name, obj):
+        tmp = self._path(name + ".tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump(obj, fh)
+        os.replace(tmp, self._path(name))
+
+    def get_state(self):
+        with self.lock:
+            return copy.deepcopy(self.state)
+
+    def _publish(self, **updates):
+        with self.lock:
+            self.state.update(updates)
+            self._save_json("state.json", self.state)
+
+    def _status(self, **updates):
+        with self.lock:
+            self.state["status"].update(updates)
+
+    def _error(self, where, e):
+        log.error("%s: %s\n%s", where, e, traceback.format_exc())
+        with self.lock:
+            errs = self.state["status"].setdefault("errors", [])
+            errs.append({"at": iso(now_utc()), "where": where, "msg": str(e)[:300]})
+            del errs[:-5]
+        alerts.error(where, str(e))
+
+    # ------------------------------------------------------------ data refresh
+    def build_universe(self):
+        log.info("building universe")
+        assets = self.alpaca.assets()
+        al = {a["symbol"]: a for a in assets
+              if a.get("tradable") and a.get("exchange") in config.ALLOWED_EXCHANGES}
+        fh = self.finnhub.symbols()
+        if fh:
+            types = {s["symbol"]: s.get("type") for s in fh}
+            uni = {s: {"name": a.get("name"), "exchange": a["exchange"], "type": types.get(s)}
+                   for s, a in al.items() if types.get(s) in config.ALLOWED_TYPES}
+        else:  # Finnhub unavailable: fall back to name heuristics
+            bad = (" ETF", " ETN", " FUND", " TRUST", "WARRANT", " UNIT", " RIGHT", "ISHARES",
+                   "SPDR", "PROSHARES", "DIREXION", "INVESCO", "VANGUARD", "ACQUISITION")
+            uni = {s: {"name": a.get("name"), "exchange": a["exchange"], "type": "?"}
+                   for s, a in al.items()
+                   if not any(b in (a.get("name") or "").upper() for b in bad)
+                   and "/" not in s}
+        self.universe = uni
+        self.meta["universe_at"] = iso(now_utc())
+        self._save_json("universe.json", uni)
+        self._save_json("meta.json", self.meta)
+        log.info("universe: %d symbols", len(uni))
+
+    def refresh_history(self, market_open):
+        syms = sorted(set(self.universe) | {"SPY"} | set(toppick.SECTOR_ETFS))
+        end = now_utc() - dt.timedelta(minutes=16)
+        if market_open:  # completed sessions only; today's bar comes from snapshots
+            end = dt.datetime.combine(dt.datetime.now(ET).date(), dt.time(0, 0), ET).astimezone(UTC)
+        start = end - dt.timedelta(days=400)
+        log.info("refreshing daily history for %d symbols", len(syms))
+        hist = {}
+        for i in range(0, len(syms), 100):
+            batch = syms[i:i + 100]
+            bars = self.alpaca.daily_bars(batch, start, end)
+            for s, b in bars.items():
+                if len(b) < 130:
+                    continue
+                hist[s] = {"c": np.array([x["c"] for x in b], float),
+                           "h": np.array([x["h"] for x in b], float),
+                           "l": np.array([x["l"] for x in b], float),
+                           "v": np.array([x["v"] for x in b], float),
+                           "last_date": b[-1]["t"][:10]}
+            self._status(history_progress=f"{min(i + 100, len(syms))}/{len(syms)}")
+        self.history = hist
+        self.meta["history_at"] = iso(now_utc())
+        self._save_pickle("history.pkl", hist)
+        self._save_json("meta.json", self.meta)
+        self._status(history_progress=None)
+        log.info("history: %d symbols with enough data", len(hist))
+
+    def liquid_symbols(self):
+        out = []
+        for s, h in self.history.items():
+            if s not in self.universe:
+                continue
+            c, v = h["c"], h["v"]
+            if c[-1] >= config.MIN_PRICE and np.mean(c[-20:] * v[-20:]) >= config.MIN_DOLLAR_VOLUME:
+                out.append(s)
+        return out
+
+    def fetch_profiles(self, budget_seconds=45):
+        need = [s for s in self.liquid_symbols()
+                if s not in self.profiles or
+                (now_utc() - parse_ts(self.profiles[s]["at"])).days > 14]
+        self._status(profiles_pending=len(need))
+        if not need or not config.FINNHUB_API_KEY:
+            return
+        t0, done = time.time(), 0
+        for s in need:
+            if time.time() - t0 > budget_seconds:
+                break
+            p = self.finnhub.profile(s) or {}
+            self.profiles[s] = {"mcap": p.get("marketCapitalization"),
+                                "sector": p.get("finnhubIndustry") or None,
+                                "name": p.get("name"), "at": iso(now_utc())}
+            done += 1
+        self._save_json("profiles.json", self.profiles)
+        self._status(profiles_pending=len(need) - done)
+
+    def refresh_earnings(self):
+        cal = self.finnhub.earnings_calendar(30)
+        e = {}
+        for x in sorted(cal, key=lambda x: x.get("date") or ""):
+            s = x.get("symbol")
+            if s and s not in e:
+                e[s] = x.get("date") + (" (%s)" % x["hour"].upper() if x.get("hour") else "")
+        self.earnings = e
+        self.earnings_at = now_utc()
+
+    def earnings_soon(self, days=7):
+        today = dt.date.today()
+        out = set()
+        for s, d in self.earnings.items():
+            try:
+                if 0 <= (dt.date.fromisoformat(d[:10]) - today).days <= days:
+                    out.add(s)
+            except ValueError:
+                pass
+        return out
+
+    # ------------------------------------------------------------ scan
+    def session_fraction(self):
+        if not self.clock.get("is_open"):
+            return 1.0
+        close = parse_ts(self.clock["next_close"])
+        open_ = close - dt.timedelta(hours=6, minutes=30)
+        elapsed = (now_utc() - dt.timedelta(minutes=15) - open_).total_seconds() / 60
+        return max(0.0, min(1.0, elapsed / 390))
+
+    def _snap(self, s):
+        if not s:
+            return None
+        lt, db, pb = s.get("latestTrade") or {}, s.get("dailyBar") or {}, s.get("prevDailyBar") or {}
+        price = lt.get("p") or db.get("c")
+        if not price:
+            return None
+        return {"price": price, "day_volume": db.get("v"), "day_high": db.get("h"),
+                "day_low": db.get("l"), "day_date": (db.get("t") or "")[:10],
+                "prev_close": pb.get("c")}
+
+    def scan(self):
+        frac = self.session_fraction()
+        min_cap = config.MIN_MARKET_CAP_M
+        syms = [s for s in self.liquid_symbols()
+                if (self.profiles.get(s) or {}).get("mcap") and self.profiles[s]["mcap"] >= min_cap]
+        pick_syms = [p["symbol"] for p in self.state.get("picks", [])]
+        if (self.state.get("top_pick") or {}).get("symbol"):
+            pick_syms.append(self.state["top_pick"]["symbol"])
+        want = sorted(set(syms) | set(pick_syms) | {"SPY"} | set(toppick.SECTOR_ETFS))
+        snaps = {}
+        for i in range(0, len(want), 200):
+            snaps.update(self.alpaca.snapshots(want[i:i + 200]))
+
+        def feat(s):
+            h = self.history.get(s)
+            if not h:
+                return None
+            sn = self._snap(snaps.get(s))
+            if sn:
+                sn["is_new_day"] = sn["day_date"] > h["last_date"] if sn["day_date"] else False
+            return scoring.features(h, sn, frac, None if s == "SPY" else self.spy_feat)
+
+        self.spy_feat = feat("SPY")
+        self.etf_feat = {e: feat(e) for e in toppick.SECTOR_ETFS if e in self.history}
+        spy = self.spy_feat
+        rows = []
+        for s in syms:
+            try:
+                f = feat(s)
+            except Exception as e:  # one bad symbol shouldn't stop the scan
+                log.debug("features %s: %s", s, e)
+                continue
+            if not f or f["price"] < config.MIN_PRICE or f["adv20"] < config.MIN_DOLLAR_VOLUME:
+                continue
+            p = self.profiles.get(s, {})
+            rows.append({"symbol": s, "name": p.get("name") or self.universe.get(s, {}).get("name"),
+                         "sector": p.get("sector"), "mcap": p.get("mcap"), "f": f})
+        self.feat_cache = {r["symbol"]: r["f"] for r in rows}
+        scoring.score(rows, self.earnings_soon())
+        self.scored_rows = rows
+        for r in rows[:80]:
+            r["plan"] = scoring.levels(r["f"])
+        self.shortlist = scoring.pick_with_sector_cap(rows, config.SHORTLIST_N)
+        by_sym = {r["symbol"]: r for r in rows}
+
+        quant = [self._row_out(r) for r in scoring.pick_with_sector_cap(rows, 40)]
+
+        # refresh live numbers on the current picks
+        picks = self.state.get("picks", [])
+        for p in picks:
+            f = (by_sym.get(p["symbol"]) or {}).get("f") or feat(p["symbol"])
+            if f:
+                p["price"], p["day_chg"] = round(f["price"], 2), f["day_chg"]
+                if p["symbol"] in by_sym:
+                    p["score"] = by_sym[p["symbol"]]["score"]
+        tp = self.state.get("top_pick")
+        if tp and tp.get("symbol"):
+            f = (by_sym.get(tp["symbol"]) or {}).get("f") or feat(tp["symbol"])
+            if f:
+                tp["price"], tp["day_chg"] = round(f["price"], 2), f["day_chg"]
+        source = self.state.get("picks_source")
+        if source != "ai" or not picks:
+            picks = self._quant_picks(spy)
+            source = "quant"
+
+        self.meta["last_scan"] = iso(now_utc())
+        self._publish(quant=quant, picks=picks, picks_source=source,
+                      spy=self._spy_out(spy), universe_count=len(rows), regime=scoring.regime(spy))
+        self._status(last_scan=self.meta["last_scan"], snapshot_feed=self.alpaca.snapshot_feed)
+        log.info("scan done: %d scored, top: %s", len(rows),
+                 ", ".join(r["symbol"] for r in self.shortlist[:10]))
+
+    def _row_out(self, r):
+        f = r["f"]
+        return {"symbol": r["symbol"], "name": r.get("name"), "sector": r.get("sector"),
+                "score": r["score"], "parts": r["parts"], "flags": r["flags"],
+                "price": round(f["price"], 2), "day_chg": f["day_chg"], "r1m": f["r1m"],
+                "r3m": f["r3m"], "r6m": f["r6m"], "off_high": f["off_high"], "rsi": round(f["rsi"]),
+                "atr_pct": f["atr_pct"], "earnings": self.earnings.get(r["symbol"])}
+
+    def _spy_out(self, f):
+        if not f:
+            return None
+        return {"price": round(f["price"], 2), "day_chg": f["day_chg"], "r1m": f["r1m"],
+                "r3m": f["r3m"], "above_200d": bool(f["sma200"] and f["price"] > f["sma200"])}
+
+    def _pick_out(self, r, extra):
+        f = r["f"]
+        out = self._row_out(r)
+        out.update({"mcap": r.get("mcap"), "plan": r["plan"], "plan_source": "default",
+                    "price_at_pick": round(f["price"], 2), "picked_at": iso(now_utc()),
+                    "stats": {"rsi": round(f["rsi"]), "atr_pct": f["atr_pct"],
+                              "sma50": f["sma50"], "sma200": f["sma200"],
+                              "high252": f["high252"], "rel3m": f.get("rel3m"),
+                              "updown": f["updown"], "vol_ratio": f.get("vol_ratio")}})
+        out.update(extra)
+        return out
+
+    def _quant_picks(self, spy):
+        return [self._pick_out(r, {"conviction": None, "thesis": scoring.rule_reason(r, spy),
+                                   "catalysts": [], "risks": r["flags"], "horizon": "",
+                                   "news": []})
+                for r in self.shortlist[:config.TOP_N]]
+
+    # ------------------------------------------------------------ AI
+    def enrich(self, syms):
+        out = {}
+        for s in syms:
+            c = self.enrich_cache.get(s, {})
+            age = (now_utc() - c["at"]).total_seconds() / 60 if c else 1e9
+            if age > 60:
+                news = self.finnhub.company_news(s)
+                if c.get("metrics") is not None and age < 24 * 60:
+                    metrics, rec = c["metrics"], c["recommendation"]
+                else:
+                    metrics = self.finnhub.metrics(s)
+                    rec = self.finnhub.recommendation(s)
+                    if rec:
+                        rec = {k: rec.get(k) for k in ("period", "strongBuy", "buy", "hold", "sell", "strongSell")}
+                c = {"at": now_utc(), "news": news, "metrics": metrics, "recommendation": rec}
+                self.enrich_cache[s] = c
+            out[s] = dict(c, earnings=self.earnings.get(s))
+        # Alpaca's news feed fills gaps when Finnhub has nothing for a symbol
+        missing = [s for s in syms if not out[s]["news"]]
+        if missing:
+            try:
+                for n in self.alpaca.news(missing, limit=50):
+                    for s in n.get("symbols", []):
+                        if s in out and len(out[s]["news"]) < 6:
+                            out[s]["news"].append({"headline": n.get("headline"), "url": n.get("url"),
+                                                   "source": n.get("source"),
+                                                   "datetime": n.get("created_at")})
+            except Exception as e:
+                log.info("alpaca news: %s", e)
+        return out
+
+    def run_ai(self):
+        self._status(ai_queued=False)
+        if not self.shortlist:
+            return
+        today = dt.datetime.now(ET).date().isoformat()
+        calls = self.meta.get("ai_calls", {})
+        if calls.get(today, 0) >= config.AI_MAX_CALLS_PER_DAY:
+            self._status(ai_note="daily AI limit reached; showing last write-ups")
+            return
+        self.meta["ai_calls"] = {today: calls.get(today, 0) + 1}
+        self.meta["last_ai_attempt"] = iso(now_utc())
+        self._save_json("meta.json", self.meta)
+        self._status(ai_running=True)
+        try:
+            syms = [r["symbol"] for r in self.shortlist]
+            enrich = self.enrich(syms)
+            res = self.ai_runner(self.shortlist, self.spy_feat, enrich)
+            by_sym = {r["symbol"]: r for r in self.shortlist}
+            picks = []
+            for i, p in enumerate(res["picks"]):
+                r = by_sym[p["symbol"]]
+                news = [{"headline": n.get("headline"), "url": n.get("url"), "source": n.get("source")}
+                        for n in (enrich[p["symbol"]].get("news") or [])[:3]]
+                extra = {k: p[k] for k in ("conviction", "thesis", "catalysts", "risks", "horizon",
+                                           "plan", "plan_source")}
+                extra["news"] = news
+                extra["analysts"] = enrich[p["symbol"]].get("recommendation")
+                out = self._pick_out(r, extra)
+                out["rank"] = i + 1
+                picks.append(out)
+            self.meta["last_ai"] = iso(now_utc())
+            self._save_json("meta.json", self.meta)
+            self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""))
+            self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
+                         ai_usage=res.get("usage"))
+            log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))
+        finally:
+            self._status(ai_running=False)
+
+    # ------------------------------------------------------------ top pick
+    def run_top_pick(self, slot):
+        self._status(top_pick_queued=False)
+        picks = self.state.get("picks") or []
+        if not picks:
+            return
+        today = dt.datetime.now(ET).date().isoformat()
+        runs = self.meta.get("top_pick_runs", {})
+        if runs.get(today, 0) >= config.TOP_PICK_MAX_PER_DAY:
+            self._status(top_pick_note="daily Top Pick limit reached")
+            return
+        self.meta["top_pick_runs"] = {today: runs.get(today, 0) + 1}
+        self.meta["last_top_pick_attempt"] = iso(now_utc())
+        self._save_json("meta.json", self.meta)
+        self._status(top_pick_running=True, top_pick_note=None)
+        try:
+            deep = toppick.gather(picks, self.history, self.alpaca, self.finnhub, self.sec,
+                                  self.etf_feat, self.spy_feat)
+            kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
+            res = toppick.run(picks, deep, self.state.get("spy"), self.state.get("market_note", ""),
+                              regime=(self.state.get("regime") or {}).get("level"), **kwargs)
+            res.update({"at": iso(now_utc()), "slot": slot, "date": today})
+            if res["decision"] == "buy":
+                p = next(x for x in picks if x["symbol"] == res["symbol"])
+                res["price"], res["day_chg"] = p.get("price"), p.get("day_chg")
+                res["deep"] = deep.get(res["symbol"], {})
+                res["deep"].pop("last_30_closes", None)
+                res["deep"].pop("last_30_volumes_k", None)
+                for a in res["deep"].get("articles") or []:
+                    a.pop("text", None)
+            earlier = [x for x in (self.state.get("top_pick_today") or []) if x.get("date") == today]
+            if self.state.get("top_pick") and self.state["top_pick"].get("date") == today:
+                earlier.append({k: self.state["top_pick"].get(k) for k in
+                                ("symbol", "decision", "slot", "at", "date", "price_at_pick", "headline")})
+            self._publish(top_pick=res, top_pick_today=earlier[-3:])
+            self._status(last_top_pick=res["at"])
+            if res["decision"] == "buy":
+                pl = res.get("plan") or {}
+                alerts.send(f"Top Pick: {res['symbol']}", f"{res.get('headline', '')}\nBuy zone {pl.get('entry_low')}-"
+                            f"{pl.get('entry_high')}, stop {pl.get('stop')}, target {pl.get('target')}.", tags=["star"])
+            else:
+                alerts.send("Top Pick: no buy today", res.get("no_buy_reason") or res.get("headline", ""),
+                            priority="low", tags=["zzz"])
+            log.info("top pick (%s): %s %s", slot, res["decision"], res.get("symbol"))
+        finally:
+            self._status(top_pick_running=False)
+
+    def top_pick_due(self, is_open):
+        if self.force_top_pick:
+            return "manual"
+        if not is_open:
+            return None
+        now_et = dt.datetime.now(ET)
+        done = self.meta.get("top_pick_slots", {}).get(now_et.date().isoformat(), [])
+        for slot in config.TOP_PICK_TIMES_ET:
+            hh, mm = (int(x) for x in slot.split(":"))
+            if now_et.hour * 60 + now_et.minute >= hh * 60 + mm and slot not in done:
+                return slot
+        return None
+
+    # ------------------------------------------------------------ trading
+    def trading_housekeeping(self, is_open):
+        """Fill alerts; after each session closes, cancel unfilled 'today only' buys placed before
+        that close and send the daily summary."""
+        try:
+            self.watch_fills()
+        except Exception as e:
+            log.info("fill watch: %s", e)
+        if is_open:
+            if self.meta.get("session_close") != self.clock.get("next_close"):
+                self.meta["session_close"] = self.clock.get("next_close")
+                self._save_json("meta.json", self.meta)
+            return
+        sc = self.meta.get("session_close")
+        if sc and now_utc() > parse_ts(sc) and self.meta.get("cleanup_done") != sc:
+            canceled = trading.cancel_stale_day_entries(self.alpaca, parse_ts(sc))
+            self.meta["cleanup_done"] = sc
+            self._save_json("meta.json", self.meta)
+            try:
+                self.daily_summary(canceled)
+            except Exception as e:
+                self._error("daily summary", e)
+
+    def features_for(self, sym):
+        """Latest features for any symbol (positions may be outside the screened universe)."""
+        if sym in self.feat_cache:
+            return self.feat_cache[sym]
+        try:
+            if sym not in self.history:
+                end = now_utc() - dt.timedelta(minutes=16)
+                bars = self.alpaca.daily_bars([sym], end - dt.timedelta(days=400), end).get(sym) or []
+                if len(bars) < 130:
+                    return None
+                self.history[sym] = {k: np.array([x[k] for x in bars], float) for k in ("c", "h", "l", "v")}
+                self.history[sym]["last_date"] = bars[-1]["t"][:10]
+            sn = self._snap((self.alpaca.snapshots([sym]) or {}).get(sym))
+            h = self.history[sym]
+            if sn:
+                sn["is_new_day"] = sn["day_date"] > h["last_date"] if sn["day_date"] else False
+            f = scoring.features(h, sn, self.session_fraction(), self.spy_feat)
+            self.feat_cache[sym] = f
+            return f
+        except Exception as e:
+            log.info("features_for %s: %s", sym, e)
+            return None
+
+    def manage_exits(self, is_open):
+        if is_open and self._minutes_since("last_exit_check") >= config.SCAN_MINUTES:
+            if self._minutes_since("last_scan") >= 5:
+                self.feat_cache = {}      # stale: recompute from fresh snapshots
+            acted = exits.run_rules(self.alpaca, self.features_for, self.earnings)
+            for d in getattr(exits.run_rules, "last_details", []):
+                parts = []
+                if d["stop"][0] != d["stop"][1]:
+                    parts.append(f"stop {alerts.money(d['stop'][0])} -> {alerts.money(d['stop'][1])}")
+                if d["target"][0] != d["target"][1]:
+                    parts.append(f"target {alerts.money(d['target'][0])} -> {alerts.money(d['target'][1])}")
+                alerts.send(f"{d['symbol']}: {', '.join(parts)}", d["note"], priority="low", tags=["arrow_up"])
+            for sym, rec in exits.load().items():       # positions bought before this feature
+                if not rec.get("plan_at_buy"):
+                    ctx = self.trade_context(sym)
+                    if ctx.get("plan"):
+                        exits.remember_plan(sym, ctx)
+            self.meta["last_exit_check"] = iso(now_utc())
+            self._save_json("meta.json", self.meta)
+            self._status(last_exit_check=self.meta["last_exit_check"])
+            if acted:
+                log.info("exit rules adjusted: %s", acted)
+        if not config.ANTHROPIC_API_KEY:
+            return
+        if not config.POSITION_REVIEW_ENABLED:
+            if self.force_swaps and config.SWAP_REVIEW_ENABLED:
+                self.force_swaps = False
+                self.run_swaps()
+            return
+        now_et = dt.datetime.now(ET)
+        hh, mm = (int(x) for x in config.POSITION_REVIEW_TIME_ET.split(":"))
+        due = (is_open and now_et.hour * 60 + now_et.minute >= hh * 60 + mm and
+               self.meta.get("review_done") != now_et.date().isoformat())
+        if due or self.force_review:
+            self.force_review = False
+            self.meta["review_done"] = now_et.date().isoformat()
+            self._save_json("meta.json", self.meta)
+            self._status(review_running=True, review_queued=False)
+            try:
+                kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
+                res = exits.ai_review(self.alpaca, self.features_for, self.earnings, self.finnhub,
+                                      research_fn=lambda ps: swaps.holding_research(self, ps),
+                                      regime=(self.state.get("regime") or {}).get("level"), **kwargs)
+                self._status(last_review=iso(now_utc()), last_review_actions=res.get("actions"))
+                for n in res.get("notes") or []:
+                    if n["action"] == "sold":
+                        alerts.send(f"AI sold {n['symbol']}", f"Sold {n['qty']:g} shares at about "
+                                    f"{alerts.money(n['price'])} (P&L {alerts.money(n['pl'])}). Why: {n['reason']}",
+                                    priority="high", tags=["robot", "outbox_tray"], email=True)
+                    else:
+                        alerts.send(f"AI adjusted {n['symbol']} exits",
+                                    f"stop {n['stop'][0]} -> {n['stop'][1]}, target {n['target'][0]} -> {n['target'][1]}. "
+                                    f"{n['reason']}", tags=["robot"])
+                log.info("AI position review: %s", res)
+            finally:
+                self._status(review_running=False)
+            if config.SWAP_REVIEW_ENABLED:
+                self.force_swaps = True          # swap ideas right after the daily review
+        if self.force_swaps and config.SWAP_REVIEW_ENABLED:
+            self.force_swaps = False
+            self.run_swaps()
+
+    def run_swaps(self):
+        self._status(swaps_running=True, swaps_queued=False)
+        try:
+            kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
+            before = {h["symbol"]: (h["verdict"], h.get("swap_to"))
+                      for h in ((self.state.get("swaps") or {}).get("holdings") or [])}
+            res = swaps.review(self, **kwargs)
+            self._publish(swaps=res)
+            for h in res.get("holdings") or []:
+                if h["verdict"] == "swap" and before.get(h["symbol"]) != ("swap", h["swap_to"]):
+                    alerts.send(f"Swap idea: {h['symbol']} -> {h['swap_to']}", h["reason"], tags=["arrows_counterclockwise"])
+            log.info("swap review: %s", res.get("summary"))
+        except Exception as e:
+            self._error("swap review", e)
+        finally:
+            self._status(swaps_running=False)
+
+    def watch_fills(self):
+        fills, new, meta = scorecard.sync_fills(self.alpaca)
+        start = self.meta.get("fills_alert_from")
+        if not start:                      # first run: don't alert about old fills
+            self.meta["fills_alert_from"] = iso(now_utc())
+            self._save_json("meta.json", self.meta)
+            return
+        events = list(reversed(trading.read_log(300)))
+        for f in new:
+            if parse_ts(f["transaction_time"]) < parse_ts(start):
+                continue
+            if f.get("type") == "partial_fill":
+                continue
+            reason = scorecard.sell_reason(f, meta, events) if f["side"] == "sell" else None
+            label = {"Stop": "Stop hit", "Target": "Target hit", "AI sold": "AI sold", "Swap": "Swap sell",
+                     "You sold": "Sold", "Sold": "Sold"}.get(reason)
+            title, body, tags, email, prio = alerts.describe_fill(f, meta.get(f["order_id"]), label)
+            alerts.send(title, body, priority=prio, tags=tags, email=email)
+
+    def price_now(self, sym):
+        f = self.feat_cache.get(sym) or self.features_for(sym)
+        return f["price"] if f else None
+
+    def spy_closes(self, start):
+        c = self.meta.get("spy_base") or {}
+        if c.get("start") != start:
+            d0 = dt.date.fromisoformat(start)
+            bars = self.alpaca.daily_bars(["SPY"], dt.datetime.combine(d0 - dt.timedelta(days=10), dt.time(), UTC),
+                                          now_utc() - dt.timedelta(minutes=16)).get("SPY") or []
+            before = [b for b in bars if b["t"][:10] < start]
+            base = (before[-1] if before else (bars[0] if bars else {})).get("c")
+            c = {"start": start, "base": base}
+            self.meta["spy_base"] = c
+            self._save_json("meta.json", self.meta)
+        spy = self.state.get("spy") or {}
+        return c.get("base"), spy.get("price")
+
+    def scorecard(self):
+        now = time.time()
+        if getattr(self, "_sc_cache", None) and now - self._sc_cache[0] < 120:
+            return self._sc_cache[1]
+        sc = scorecard.build(self.alpaca, self.spy_closes, self.price_now)
+        self._sc_cache = (now, sc)
+        return sc
+
+    def daily_summary(self, canceled):
+        sc = self.scorecard()
+        pf = trading.portfolio(self.alpaca)
+        a = pf["account"]
+        lines = [f"Equity {alerts.money(a['equity'])} ({'+' if a['day_pl'] >= 0 else '-'}{alerts.money(abs(a['day_pl']))} today)."]
+        vs = sc.get("vs_spy")
+        if vs:
+            lines.append(f"Since {vs['start']}: account {vs['account_return']*100:+.1f}% vs S&P 500 {vs['spy_return']*100:+.1f}%"
+                         f" ({vs['difference']*100:+.1f} pts).")
+        if pf["positions"]:
+            lines.append("Positions:")
+            for p in pf["positions"]:
+                st = (p.get("stop") or {}).get("price")
+                tg = (p.get("target") or {}).get("price")
+                lines.append(f"  {p['symbol']}: {p['qty']:g} @ {alerts.money(p['avg'])}, now {alerts.money(p['price'])} "
+                             f"({p['pl_pct']*100:+.1f}%), stop {alerts.money(st) if st else 'none'}, "
+                             f"target {alerts.money(tg) if tg else 'none'}")
+        today = dt.datetime.now(ET).date().isoformat()
+        acts = [e for e in trading.read_log(100) if parse_ts(e["at"]).astimezone(ET).date().isoformat() == today
+                and e["action"] in ("buy", "sell_now", "auto_exit", "ai_exit", "swap_sell", "edit_exits")]
+        if acts:
+            lines.append("Today's activity:")
+            for e in reversed(acts):
+                lines.append(f"  {e['action'].replace('_', ' ')} {e.get('symbol') or ''}: "
+                             f"{e.get('error') or (e['result'] if isinstance(e.get('result'), str) else 'ok')}"[:160])
+        if canceled:
+            lines.append("Unfilled today-only buys canceled: " + ", ".join(canceled))
+        st = sc.get("stats") or {}
+        if st.get("count"):
+            lines.append(f"Closed trades: {st['count']}, win rate {st['win_rate']*100:.0f}%, "
+                         f"realized {alerts.money(st['total_pnl'])}.")
+        rg = self.state.get("regime")
+        if rg:
+            lines.append(f"{rg['label']}.")
+        alerts.send("Stock Scout daily summary", "\n".join(lines), tags=["bar_chart"], email=True)
+
+    def trade_context(self, symbol):
+        ctx = self._trade_context(symbol)
+        ctx["regime"] = self.state.get("regime")
+        return ctx
+
+    def _trade_context(self, symbol):
+        """Plan + earnings for a symbol from the current picks, for order warnings."""
+        st = self.get_state()
+        tp = st.get("top_pick") or {}
+        if tp.get("symbol") == symbol and tp.get("plan"):
+            return {"plan": tp["plan"], "thesis": tp.get("why_now"), "horizon": tp.get("horizon"),
+                    "source": "top pick", "earnings": next((p.get("earnings") for p in st.get("picks", [])
+                                                            if p["symbol"] == symbol), self.earnings.get(symbol))}
+        for p in st.get("picks", []):
+            if p["symbol"] == symbol:
+                return {"plan": p.get("plan"), "earnings": p.get("earnings"), "thesis": p.get("thesis"),
+                        "horizon": p.get("horizon"), "source": "top 10"}
+        return {"earnings": self.earnings.get(symbol)}
+
+    # ------------------------------------------------------------ main loop
+    def _minutes_since(self, key):
+        t = parse_ts(self.meta.get(key))
+        return (now_utc() - t).total_seconds() / 60 if t else 1e9
+
+    def tick(self):
+        self.clock = self.alpaca.clock()
+        is_open = bool(self.clock.get("is_open"))
+        self._status(market_open=is_open, next_open=self.clock.get("next_open"),
+                     next_close=self.clock.get("next_close"), checked_at=iso(now_utc()),
+                     scan_minutes=config.SCAN_MINUTES, ai_minutes=config.AI_REFRESH_MINUTES,
+                     ai_enabled=bool(config.ANTHROPIC_API_KEY),
+                     top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.TOP_PICK_MODEL,
+                     web_search=config.TOP_PICK_WEB_SEARCH)
+
+        if config.TRADING_ENABLED and config.ALPACA_KEY_ID:
+            try:
+                self.trading_housekeeping(is_open)
+            except Exception as e:
+                self._error("order cleanup", e)
+
+        if not self.universe or self._minutes_since("universe_at") > 24 * 60 * 3:
+            self.build_universe()
+
+        now_et = dt.datetime.now(ET)
+        after_close = now_et.hour * 60 + now_et.minute >= 16 * 60 + 20
+        hist_age = self._minutes_since("history_at")
+        hist_at_et = parse_ts(self.meta["history_at"]).astimezone(ET) if self.meta.get("history_at") else None
+        stale_after_close = (not is_open and after_close and now_et.weekday() < 5 and
+                             (hist_at_et is None or hist_at_et.date() < now_et.date() or
+                              hist_at_et.hour * 60 + hist_at_et.minute < 16 * 60 + 20))
+        if not self.history or hist_age > 18 * 60 or stale_after_close:
+            self.refresh_history(is_open)
+            self.meta["post_close_done"] = False
+
+        missing_etfs = [e for e in toppick.SECTOR_ETFS if e not in self.history]
+        if self.history and missing_etfs and not getattr(self, "_etf_backfilled", False):
+            self._etf_backfilled = True  # one try per process start
+            try:
+                end = now_utc() - dt.timedelta(minutes=16)
+                if is_open:
+                    end = dt.datetime.combine(now_et.date(), dt.time(0, 0), ET).astimezone(UTC)
+                for s, b in self.alpaca.daily_bars(missing_etfs, end - dt.timedelta(days=400), end).items():
+                    if len(b) >= 130:
+                        self.history[s] = {"c": np.array([x["c"] for x in b], float),
+                                           "h": np.array([x["h"] for x in b], float),
+                                           "l": np.array([x["l"] for x in b], float),
+                                           "v": np.array([x["v"] for x in b], float),
+                                           "last_date": b[-1]["t"][:10]}
+                self._save_pickle("history.pkl", self.history)
+            except Exception as e:
+                self._error("sector ETF history", e)
+
+        if self.earnings_at is None or (now_utc() - self.earnings_at).total_seconds() > 6 * 3600:
+            self.refresh_earnings()
+
+        self.fetch_profiles(budget_seconds=40 if self.shortlist else 50)
+
+        warming_up = (self.state["status"].get("profiles_pending") or 0) > 50
+        scan_due = (is_open and self._minutes_since("last_scan") >= config.SCAN_MINUTES) or \
+                   (not is_open and not self.meta.get("post_close_done")) or not self.shortlist or \
+                   (warming_up and self._minutes_since("last_scan") >= 10)
+        if scan_due:
+            self.scan()
+            if not is_open:
+                self.meta["post_close_done"] = True
+                self.meta["post_close_ai_due"] = config.AI_AFTER_CLOSE
+            self._save_json("meta.json", self.meta)
+
+        if config.TRADING_ENABLED and config.EXIT_MANAGER_ENABLED and config.ALPACA_KEY_ID and self.history:
+            try:
+                self.manage_exits(is_open)
+            except Exception as e:
+                self._error("exit manager", e)
+
+        if config.ANTHROPIC_API_KEY and self.shortlist and (not warming_up or self.force_ai):
+            ai_due = self.force_ai or self.state.get("picks_source") != "ai" or \
+                     (is_open and self._minutes_since("last_ai_attempt") >= config.AI_REFRESH_MINUTES) or \
+                     (not is_open and self.meta.get("post_close_ai_due"))
+            if ai_due and self._minutes_since("last_ai_attempt") >= 5:
+                self.force_ai = False
+                self.meta["post_close_ai_due"] = False
+                try:
+                    self.run_ai()
+                except Exception as e:
+                    self._error("AI write-ups", e)
+
+        slot = self.top_pick_due(is_open) if config.ANTHROPIC_API_KEY and not warming_up else None
+        if slot and self.state.get("picks"):
+            self.force_top_pick = False
+            today = dt.datetime.now(ET).date().isoformat()
+            slots = self.meta.get("top_pick_slots", {})
+            slots = {today: slots.get(today, []) + ([slot] if slot != "manual" else [])}
+            # a missed slot (e.g. app restarted late) counts as done once anything runs
+            now_et = dt.datetime.now(ET)
+            for sl in config.TOP_PICK_TIMES_ET:
+                hh, mm = (int(x) for x in sl.split(":"))
+                if now_et.hour * 60 + now_et.minute >= hh * 60 + mm and sl not in slots[today]:
+                    slots[today].append(sl)
+            self.meta["top_pick_slots"] = slots
+            self._save_json("meta.json", self.meta)
+            if slot != "manual" and self._minutes_since("last_ai") > 120:
+                try:
+                    self.run_ai()  # make sure the pick is chosen from a fresh top 10
+                except Exception as e:
+                    self._error("AI write-ups", e)
+            try:
+                self.run_top_pick(slot)
+            except Exception as e:
+                self._error("Top Pick review", e)
+
+    def run_forever(self):
+        log.info("engine starting")
+        while True:
+            try:
+                self.tick()
+            except Exception as e:
+                self._error("update loop", e)
+                time.sleep(60)
+            time.sleep(30)
+
+    def start(self):
+        threading.Thread(target=self.run_forever, daemon=True, name="engine").start()

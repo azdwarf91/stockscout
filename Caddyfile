@@ -1,0 +1,5 @@
+# Free automatic HTTPS. SITE_DOMAIN comes from .env, e.g. 164-90-12-34.sslip.io
+{$SITE_DOMAIN} {
+	encode gzip
+	reverse_proxy app:8000
+}
