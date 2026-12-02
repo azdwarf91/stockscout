@@ -192,6 +192,9 @@ def buy_plan(pf, state, profiles=None):
                       "conviction": p.get("conviction"), "earnings": p.get("earnings"), "horizon": p.get("horizon"),
                       "sector": p.get("sector"), "name": p.get("name")})
 
+    rv_all = state.get("plan_review") or {}
+    today = dt.date.today().isoformat()
+    review = {x["symbol"]: x for x in (rv_all.get("stocks") or [])} if rv_all.get("date") in (None, today) else {}
     free0 = snap["cash"] - snap["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
     room0 = eq * config.MAX_TOTAL_RISK_PCT / 100 - snap["open_risk"]
     items, skipped = [], []
@@ -204,9 +207,13 @@ def buy_plan(pf, state, profiles=None):
         if c.get("sector") and c["sector"] in used_sectors:
             skipped.append({"symbol": sym, "label": c["label"], "reason": f"already have {c['sector']}"})
             continue
-        plan = c["plan"]
+        rv = review.get(sym)
+        if rv and rv["decision"] == "skip":
+            skipped.append({"symbol": sym, "label": c["label"], "reason": f"Claude's review: skip. {rv.get('headline', '')}"})
+            continue
+        plan = dict(c["plan"], **(rv["plan"] if rv and rv.get("plan_source") == "ai" else {}))
         z = suggest(sim, {"symbol": sym, "entry": plan.get("entry_high"), "stop": plan.get("stop"),
-                          "conviction": c.get("conviction"), "top_pick": c.get("top_pick"),
+                          "conviction": (rv or {}).get("conviction") or c.get("conviction"), "top_pick": c.get("top_pick"),
                           "earnings": c.get("earnings"), "horizon_days": _hz(c.get("horizon")),
                           "sector": c.get("sector"), "reviewed": True}, regime, sectors)
         if not z["shares"]:
@@ -221,7 +228,7 @@ def buy_plan(pf, state, profiles=None):
                       "dollars": z["dollars"], "risk": z["risk_dollars"], "pct_equity": z["pct_equity"],
                       "entry": plan.get("entry_high"), "entry_low": plan.get("entry_low"), "stop": plan.get("stop"),
                       "target": plan.get("target"), "sector": c.get("sector"), "conviction": c.get("conviction"),
-                      "limits": z["limits"]})
+                      "limits": z["limits"], "review": rv})
         # what this purchase uses up before sizing the next one
         sim["cash"] -= z["dollars"]
         sim["open_risk"] += z["risk_dollars"]
@@ -234,8 +241,9 @@ def buy_plan(pf, state, profiles=None):
                 eq * config.MAX_TOTAL_RISK_PCT / 100 - sim["open_risk"] < 0.5:
             break
     leftover = sim["cash"] - sim["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
-    return {"free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2), "items": items,
+    return {"review_at": rv_all.get("at") if review else None, "review_summary": rv_all.get("summary") if review else None,
+            "review_sources": rv_all.get("sources") if review else None,
+            "free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2), "items": items,
             "skipped": skipped, "leftover_cash": round(max(leftover, 0), 2),
             "risk_after": round(sim["open_risk"], 2), "equity": eq,
             "reserve": round(eq * config.CASH_RESERVE_PCT / 100, 2)}
-
