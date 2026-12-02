@@ -703,7 +703,26 @@ async function loadScorecard() {
       <td>${money(d.sold_at)}</td><td>${money(d.now)}</td><td class="${cls(d.change_since)}">${pct(d.change_since)}</td>
       <td>${d.kind === "Swap" ? (d.edge != null ? `<span class="${cls(d.edge)}">${d.edge >= 0 ? "Helped" : "Hurt"}: ${esc(d.to)} ${pct(d.to_change)} vs ${esc(d.symbol)} ${pct(d.change_since)}</span>` : "replacement not bought")
         : (d.effect != null ? `<span class="${cls(d.effect)}">${d.effect >= 0 ? "Saved" : "Cost"} ${money(Math.abs(d.effect))}</span>` : "–")}</td></tr>`).join("") + `</tbody></table></div>` : "";
-  $("scorecard").innerHTML = tiles + tr + ai;
+  $("scorecard").innerHTML = tiles + tr + ai + trackHtml(j.track);
+}
+
+function trackHtml(t) {
+  if (!t || !t.since) return `<h3>Claude's track record</h3><div class="note">Starts with the next AI run: every recommendation is logged and checked about a month later against the S&amp;P 500, whether or not you bought it.</div>`;
+  const sgnp = (x) => x == null ? "–" : `<span class="${cls(x)}">${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%</span>`;
+  const anyDone = t.kinds.some((k) => k.done);
+  const rows = t.kinds.filter((k) => k.total).map((k) => `<tr><td style="text-align:left">${esc(k.label)}</td>
+    <td>${k.done}${k.open || k.waiting ? ` <span class="meta">+ ${k.open + k.waiting} running</span>` : ""}${k.expired ? ` <span class="meta">· ${k.expired} never filled</span>` : ""}</td>
+    <td>${sgnp(k.avg_ret)}</td><td>${sgnp(k.avg_vs_spy)}</td><td>${k.beat == null ? "–" : (k.beat * 100).toFixed(0) + "%"}</td>
+    <td>${k.avg_r == null ? "–" : `<span class="${cls(k.avg_r)}">${k.avg_r >= 0 ? "+" : ""}${k.avg_r.toFixed(2)}R</span>`}</td></tr>`).join("");
+  const callName = {buy_now: "BUY NOW", wait: "WAIT", skip: "SKIP"};
+  const recent = (t.recent || []).length ? `<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Latest review calls (${t.recent.length})</summary><div class="tablewrap"><table><thead><tr><th>Date</th><th>Stock</th><th>Call</th><th>Entry</th><th>So far</th><th>vs S&amp;P</th><th>Status</th></tr></thead><tbody>` +
+    t.recent.map((r) => `<tr><td>${esc(r.date.slice(5))}</td><td><b>${esc(r.symbol)}</b></td><td title="${esc(r.headline || "")}">${callName[r.kind] || esc(r.kind)}</td>
+      <td>${r.entry != null ? money(r.entry) : r.kind === "wait" ? "–" : money(r.price)}</td><td>${sgnp(r.ret)}</td><td>${sgnp(r.vs_spy)}</td>
+      <td>${r.status === "done" ? `done${r.r_mult != null ? ` · ${r.r_mult >= 0 ? "+" : ""}${r.r_mult.toFixed(1)}R` : ""}` : r.status === "waiting" ? "waiting for pullback" : `day ${r.days || 0} of ${t.hold_days}`}</td></tr>`).join("") + `</tbody></table></div></details>` : "";
+  return `<h3>Claude's track record <span class="meta">since ${esc(t.since)}</span></h3>
+    <div class="note" style="margin-bottom:6px">Every recommendation, bought or not, checked ${t.hold_days} trading days (about a month) later against the S&amp;P 500.
+    The question: does BUY NOW beat SKIP and the plain math screen, and beat the S&amp;P? ${anyDone ? "" : "<b>First results arrive about a month after the first recommendation.</b>"} Updated after each close.</div>
+    <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${recent}`;
 }
 
 function sizeLine(z, best) {
