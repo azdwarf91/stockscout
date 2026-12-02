@@ -694,15 +694,19 @@ class Engine:
         """Plan + earnings for a symbol from the current picks, for order warnings."""
         st = self.get_state()
         tp = st.get("top_pick") or {}
-        if tp.get("symbol") == symbol and tp.get("plan"):
+        if tp.get("symbol") == symbol and tp.get("plan") and tp.get("decision") == "buy":
             return {"plan": tp["plan"], "thesis": tp.get("why_now"), "horizon": tp.get("horizon"),
-                    "source": "top pick", "earnings": next((p.get("earnings") for p in st.get("picks", [])
-                                                            if p["symbol"] == symbol), self.earnings.get(symbol))}
+                    "source": "top pick", "conviction": tp.get("conviction"), "top_pick": True,
+                    "sector": tp.get("sector"), "reviewed": True,
+                    "earnings": next((p.get("earnings") for p in st.get("picks", [])
+                                      if p["symbol"] == symbol), self.earnings.get(symbol))}
         for p in st.get("picks", []):
             if p["symbol"] == symbol:
                 return {"plan": p.get("plan"), "earnings": p.get("earnings"), "thesis": p.get("thesis"),
-                        "horizon": p.get("horizon"), "source": "top 10"}
-        return {"earnings": self.earnings.get(symbol)}
+                        "horizon": p.get("horizon"), "source": "top 10", "conviction": p.get("conviction"),
+                        "sector": p.get("sector"), "reviewed": True}
+        return {"earnings": self.earnings.get(symbol), "reviewed": False,
+                "sector": (self.profiles.get(symbol) or {}).get("sector")}
 
     # ------------------------------------------------------------ main loop
     def _minutes_since(self, key):
@@ -827,3 +831,4 @@ class Engine:
 
     def start(self):
         threading.Thread(target=self.run_forever, daemon=True, name="engine").start()
+
