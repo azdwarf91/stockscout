@@ -56,7 +56,7 @@ DATA_DIR = _s("DATA_DIR", "/data")
 # --- Top Pick (deep review, one stock to buy) ---
 TOP_PICK_MODEL = _s("TOP_PICK_MODEL", "claude-opus-5-5")
 TOP_PICK_TIMES_ET = [t.strip() for t in _s("TOP_PICK_TIMES_ET", "10:30").split(",") if t.strip()]  # 7:30am PT
-TOP_PICK_MAX_PER_DAY = _i("TOP_PICK_MAX_PER_DAY", 2)
+TOP_PICK_MAX_PER_DAY = _i("TOP_PICK_MAX_PER_DAY", 4)   # plan reviews per day (scheduled + button)
 TOP_PICK_WEB_SEARCH = _s("TOP_PICK_WEB_SEARCH", "true").lower() in ("1", "true", "yes")
 WEB_SEARCH_MAX_USES = _i("WEB_SEARCH_MAX_USES", 6)
 WEB_SEARCH_TOOL = _s("WEB_SEARCH_TOOL", "web_search_20250305")
@@ -95,3 +95,7 @@ MAX_POSITION_PCT = _f("MAX_POSITION_PCT", 35)         # most of the account in o
 MAX_TOTAL_RISK_PCT = _f("MAX_TOTAL_RISK_PCT", 6)      # all open stops together
 CASH_RESERVE_PCT = _f("CASH_RESERVE_PCT", 10)         # keep this much cash free
 MAX_SECTOR_PCT = _f("MAX_SECTOR_PCT", 50)             # most of the account in one industry
+MIN_POSITION_PCT = _f("MIN_POSITION_PCT", 5)          # buy plan skips positions smaller than this
+# Buy plan: fill the total risk budget (each stock up to RISK_PER_TRADE_PCT) instead of shrinking
+# every position by conviction/market. false = the cautious, shrunk sizes.
+FILL_RISK_BUDGET = _s("FILL_RISK_BUDGET", "true").lower() in ("1", "true", "yes")
