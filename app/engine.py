@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from . import ai, alerts, config, exits, scorecard, scoring, swaps, toppick, trading
+from . import ai, alerts, config, exits, scorecard, scoring, swaps, toppick, tracker, trading
 from .clients import SEC, Alpaca, Finnhub
 
 log = logging.getLogger("engine")
@@ -433,6 +433,11 @@ class Engine:
             self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
                          ai_usage=res.get("usage"))
             log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))
+            self._track([dict(symbol=p["symbol"], kind="ai_top10", price=p.get("price"),
+                              stop=(p.get("plan") or {}).get("stop"), target=(p.get("plan") or {}).get("target"),
+                              conviction=p.get("conviction")) for p in picks] +
+                        [dict(symbol=q["symbol"], kind="screen", price=q.get("price"))
+                         for q in (self.state.get("quant") or [])[:10]])
         finally:
             self._status(ai_running=False)
 
@@ -546,6 +551,16 @@ class Engine:
                   "at": at, "date": today, "slot": slot, "model": res["model"]}
         self._publish(plan_review=res, top_pick=tp)
         self._status(last_top_pick=at)
+        item_by = {i["symbol"]: i for i in items}
+        kind_of = {"buy_now": "buy_now", "wait": "wait", "skip": "skip"}
+        self._track([dict(symbol=x["symbol"], kind=kind_of.get(x["decision"]),
+                          price=self.price_now(x["symbol"]) or (by_sym.get(x["symbol"]) or {}).get("price")
+                          or item_by.get(x["symbol"], {}).get("entry"),
+                          stop=(x.get("plan") or {}).get("stop") or item_by.get(x["symbol"], {}).get("stop"),
+                          target=(x.get("plan") or {}).get("target") or item_by.get(x["symbol"], {}).get("target"),
+                          wait_limit=x.get("wait_limit"), wait_until=x.get("wait_until"),
+                          conviction=x.get("conviction"), headline=x.get("headline"))
+                     for x in res["stocks"]])
         buys = [x["symbol"] for x in res["stocks"] if x["decision"] == "buy_now"]
         waits = [x["symbol"] for x in res["stocks"] if x["decision"] == "wait"]
         skips = [x["symbol"] for x in res["stocks"] if x["decision"] == "skip"]
@@ -587,6 +602,10 @@ class Engine:
             canceled += [f"{s} (pullback order expired)" for s in expired]
             self.meta["cleanup_done"] = sc
             self._save_json("meta.json", self.meta)
+            try:
+                tracker.update(self.alpaca)
+            except Exception as e:
+                log.warning("track record update failed: %s", e)
             try:
                 self.daily_summary(canceled)
             except Exception as e:
@@ -736,8 +755,21 @@ class Engine:
         if getattr(self, "_sc_cache", None) and now - self._sc_cache[0] < 120:
             return self._sc_cache[1]
         sc = scorecard.build(self.alpaca, self.spy_closes, self.price_now)
+        try:
+            sc["track"] = tracker.summary()
+        except Exception as e:
+            log.warning("track record summary: %s", e)
         self._sc_cache = (now, sc)
         return sc
+
+    def _track(self, entries):
+        """Log recommendations for the AI track record. Never lets a problem here stop the caller."""
+        try:
+            tracker.record([e for e in entries if e.get("kind")], today=dt.datetime.now(ET).date(),
+                           spy_price=(self.state.get("spy") or {}).get("price"),
+                           regime=(self.state.get("regime") or {}).get("level"))
+        except Exception as e:
+            log.warning("track record: %s", e)
 
     def daily_summary(self, canceled):
         sc = self.scorecard()
