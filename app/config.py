@@ -88,3 +88,11 @@ SITE_DOMAIN = _s("SITE_DOMAIN")
 
 # --- Scorecard ---
 SCORECARD_START = _s("SCORECARD_START")   # YYYY-MM-DD; blank = date of the first fill
+
+# --- Position sizing (suggestions only) ---
+RISK_PER_TRADE_PCT = _f("RISK_PER_TRADE_PCT", 2)      # % of the account to lose if the stop is hit
+MAX_POSITION_PCT = _f("MAX_POSITION_PCT", 35)         # most of the account in one stock
+MAX_TOTAL_RISK_PCT = _f("MAX_TOTAL_RISK_PCT", 6)      # all open stops together
+CASH_RESERVE_PCT = _f("CASH_RESERVE_PCT", 10)         # keep this much cash free
+MAX_SECTOR_PCT = _f("MAX_SECTOR_PCT", 50)             # most of the account in one industry
+
