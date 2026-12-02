@@ -73,24 +73,34 @@ def delisted_symbols(alpaca, active):
 
 def fetch_bars(alpaca, syms, years, progress=print):
     os.makedirs(OUT_DIR, exist_ok=True)
-    cache = os.path.join(OUT_DIR, f"bars_{years}y_v2.pkl")
+    cache = os.path.join(OUT_DIR, f"bars_{years}y_v3.pkl")
     if os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 20 * 3600:
         with open(cache, "rb") as fh:
             saved = pickle.load(fh)
         if isinstance(saved, dict) and set(syms) <= set(saved.get("requested", ())):
             progress(f"Using cached price history ({len(saved['data'])} symbols).")
             return saved["data"]
+    for old in os.listdir(OUT_DIR):
+        if old.startswith("bars_") and old.endswith(".pkl"):
+            os.remove(os.path.join(OUT_DIR, old))       # old cache formats
     end = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=16)
     start = end - dt.timedelta(days=int(years * 365) + 420)
     data, allsyms = {}, sorted(set(syms) | {"SPY"})
     for i in range(0, len(allsyms), 100):
         batch = allsyms[i:i + 100]
         for s, b in alpaca.daily_bars(batch, start, end).items():
-            if len(b) >= 140:
-                data[s] = {"d": np.array([x["t"][:10] for x in b]),
-                           "c": np.array([x["c"] for x in b], float), "h": np.array([x["h"] for x in b], float),
-                           "l": np.array([x["l"] for x in b], float), "v": np.array([x["v"] for x in b], float),
-                           "o": np.array([x["o"] for x in b], float)}
+            if len(b) < 140:
+                continue
+            c = np.array([x["c"] for x in b], float)
+            v = np.array([x["v"] for x in b], float)
+            if s != "SPY":
+                # never eligible on any day (too cheap or too thinly traded): no need to keep it in memory
+                adv = np.convolve(c * v, np.ones(20) / 20, mode="valid")
+                if c.max() < config.MIN_PRICE or adv.max() < config.MIN_DOLLAR_VOLUME:
+                    continue
+            data[s] = {"d": np.array([dt.date.fromisoformat(x["t"][:10]).toordinal() for x in b], np.int32),
+                       "c": c, "v": v, "h": np.array([x["h"] for x in b], float),
+                       "l": np.array([x["l"] for x in b], float), "o": np.array([x["o"] for x in b], float)}
         progress(f"Downloaded price history: {min(i + 100, len(allsyms))}/{len(allsyms)} symbols")
     with open(cache, "wb") as fh:
         pickle.dump({"requested": allsyms, "data": data}, fh)
@@ -171,7 +181,11 @@ def run(data, sectors, years, progress=print):
     first = max(260, len(dates) - int(years * 252) - HOLD)
     rebal = list(range(first, len(dates) - HOLD, STEP))
     syms = [s for s in data if s != "SPY"]
-    idx = {s: {d: k for k, d in enumerate(data[s]["d"])} for s in syms}
+
+    def locate(s, day):
+        d = data[s]["d"]
+        k = int(np.searchsorted(d, day))
+        return k if k < len(d) and d[k] == day else None
     # a stock whose prices stop well before today has stopped trading: count it at its last price
     # instead of dropping it (dropping it is exactly the survivorship bias)
     cutoff = dates[-6]
@@ -184,7 +198,7 @@ def run(data, sectors, years, progress=print):
         spy_f = scoring.features(spy_hist, None, 1.0)
         rows = []
         for s in syms:
-            k = idx[s].get(day)
+            k = locate(s, day)
             n_b = len(data[s]["c"])
             if k is None or k < 130 or k >= n_b - 1 or (k + HOLD >= n_b and s not in ended):
                 continue
@@ -234,7 +248,7 @@ def run(data, sectors, years, progress=print):
                                        for ek, v in ex.items()}}
         spy_fwd = spy["c"][ri + HOLD] / spy["c"][ri] - 1
         periods.append({
-            "date": day, "n_eligible": len(rows), "n_ended": sum(1 for r in rows if r["ended"]),
+            "date": dt.date.fromordinal(int(day)).isoformat(), "n_eligible": len(rows), "n_ended": sum(1 for r in rows if r["ended"]),
             "top10": float(np.mean([r["fwd"] for r in top])),
             "rank11_50": float(np.mean([r["fwd"] for r in rows[10:50]])),
             "rank51_200": float(np.mean([r["fwd"] for r in rows[50:200]])) if len(rows) > 60 else None,
