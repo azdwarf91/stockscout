@@ -1,3 +1,5 @@
+
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -168,6 +170,9 @@
   <div class="rowbtn"><h2>Top pick <span id="tpsub" class="sub"></span></h2>
     <button id="rerunpick" title="Run the deep review now (counts toward the daily limit)">Re-run top pick</button></div>
   <div id="toppick"><div class="empty">Loading…</div></div>
+
+  <h2>Buy plan <span class="sub">the best set of stocks your free cash and risk room allow right now</span></h2>
+  <div id="buyplan"><div class="empty">Loading…</div></div>
 
   <div class="rowbtn"><h2>Your account <span id="acctsub" class="sub"></span></h2>
     <button id="neworder" class="btn-trade">New order</button></div>
@@ -614,6 +619,7 @@ async function loadPortfolio() {
       ${zs.notes && zs.notes.length ? ` · <span class="msg-warn">${esc(zs.notes.join("; "))}</span>` : ""}</div>` : "";
   $("portfolio").innerHTML = tiles + alHtml + riskHtml + mgLine + pos + swHtml + pend + other + logs;
   renderSizes();
+  renderBuyPlan(j.buy_plan);
   if ($("testalert")) $("testalert").onclick = async () => {
     const r = await api("api/alerts/test", {pin: needPin()});
     if (r.ok === false && r.error) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
@@ -684,6 +690,24 @@ function renderSizes() {
   });
 }
 
+function renderBuyPlan(bp) {
+  if (!bp) { $("buyplan").innerHTML = ""; return; }
+  const spent = bp.items.reduce((a, i) => a + i.dollars, 0), risk = bp.items.reduce((a, i) => a + i.risk, 0);
+  const head = `<div class="note" style="margin-bottom:8px">Free cash ${money(bp.free_cash)} (after keeping ${money(bp.reserve)} in reserve) ·
+    risk room ${money(bp.risk_room)}. ${bp.items.length ? `<b>${bp.items.length} position${bp.items.length > 1 ? "s" : ""}</b> using ${money(spent)} and risking ${money(risk)}; ${money(bp.leftover_cash)} cash left over.`
+      : "<b>Nothing fits right now.</b>"}</div>`;
+  const rows = bp.items.length ? `<div class="tablewrap"><table><thead><tr><th>#</th><th>Stock</th><th>Shares</th><th>Cost</th><th>Of account</th><th>Loses if stopped</th><th>Buy zone</th><th>Stop</th><th>Target</th><th></th></tr></thead><tbody>` +
+    bp.items.map((i, n) => `<tr><td>${n + 1}</td><td style="text-align:left"><b>${esc(i.symbol)}</b> <span class="meta">${esc(i.label)}${i.conviction ? " · " + "●".repeat(i.conviction) : ""}</span><div class="meta">${esc((i.name || "").slice(0, 26))}</div></td>
+      <td><b>${i.shares}</b></td><td>${money(i.dollars)}</td><td>${(i.pct_equity * 100).toFixed(0)}%</td><td class="down">${money(i.risk)}</td>
+      <td>${money(i.entry_low)}–${i.entry != null ? Number(i.entry).toFixed(2) : "–"}</td><td>${money(i.stop)}</td><td>${money(i.target)}</td>
+      <td><button class="btn-trade btn-sm" data-trade="${esc(i.symbol)}" data-qty="${i.shares}">Trade</button></td></tr>`).join("") + `</tbody></table></div>` : "";
+  const why = (s) => s.reason;
+  const sk = bp.skipped.length ? `<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Skipped (${bp.skipped.length})</summary><div class="note">` +
+    bp.skipped.map((s) => `<b>${esc(s.symbol)}</b> (${esc(s.label)}): ${esc(why(s))}`).join("<br>") + `</div></details>` : "";
+  $("buyplan").innerHTML = `<div class="swaps" style="margin-top:0">${head}${rows}${sk}
+    <div class="note" style="margin-top:6px">Ranked Top Pick first, then the top 10; one stock per industry; each sized with your rules after the ones above it. Suggestions only. Place each buy with its Trade button.</div></div>`;
+}
+
 function findCtx(sym) {
   const s = lastState || {};
   const tp = s.top_pick;
@@ -728,7 +752,7 @@ function sizeFromRisk() {
   if (risk && lim && stop && lim > stop) $("tdQty").value = Math.max(1, Math.floor(risk / (lim - stop)));
 }
 
-function openTrade(sym, budget) {
+function openTrade(sym, budget, planQty) {
   tdCtx = sym ? findCtx(sym) : null;
   $("tdSym").value = sym || "";
   $("tdSym").readOnly = !!sym;
@@ -747,6 +771,7 @@ function openTrade(sym, budget) {
   $("tdSize").innerHTML = "Suggested size: …";
   $("tradeDlg").showModal();
   if (!budget) refreshSize();
+  if (planQty) $("tdQty").value = planQty;       // from the buy plan
   if (budget) refreshSize();
   if (budget && num("tdLimit")) {
     $("tdQty").value = Math.max(0, Math.floor(budget / num("tdLimit")));
@@ -837,7 +862,7 @@ document.addEventListener("click", async (e) => {
     openTrade(t.dataset.to, Math.min(p.value, j.cash));   // size to the money the sale freed up
     return;
   }
-  if (t.dataset.trade) return openTrade(t.dataset.trade);
+  if (t.dataset.trade) return openTrade(t.dataset.trade, null, t.dataset.qty ? Number(t.dataset.qty) : null);
   if (t.dataset.exits) return openExits(t.dataset.exits);
   if (t.dataset.sell) {
     const p = port.positions.find((x) => x.symbol === t.dataset.sell);
@@ -894,4 +919,3 @@ setInterval(loadPortfolio, 30000);
 </script>
 </body>
 </html>
-
