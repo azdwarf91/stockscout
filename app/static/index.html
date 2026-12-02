@@ -179,7 +179,8 @@
   </div>
 
   <div class="rowbtn"><h2>Buy plan <span id="bpsub" class="sub">the best set of stocks your free cash and risk room allow right now</span></h2>
-    <button id="planreview" title="Claude researches each stock in the plan (counts toward the daily limit)">Review plan now</button></div>
+    <span style="display:flex;align-items:center;gap:10px"><span id="bpstatus" class="note"></span>
+    <button id="planreview" title="Claude researches each stock in the plan (counts toward the daily limit)">Review plan now</button></span></div>
   <div id="buyplan"><div class="empty">Loading…</div></div>
 
   <div class="rowbtn"><h2>Your account <span id="acctsub" class="sub"></span></h2>
@@ -246,6 +247,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+let planQueuedLocal = false, planClickAt = 0;
 const justNow = (t) => t && Date.now() - new Date(t) < 3 * 60000;
 // queued -> running -> done indicator for any AI job
 function busy(queued, running, doneAt, verb, mins) {
@@ -282,7 +284,7 @@ function renderStatus(st, s) {
   $("aimin").textContent = st.ai_minutes || 60;
   $("reanalyze").disabled = !st.ai_enabled || st.ai_running || st.ai_queued;
   $("reanalyze").textContent = st.ai_running ? "Analyzing…" : st.ai_queued ? "Queued…" : "Re-analyze now";
-  scheduleFastPoll(anyBusy(st));
+  scheduleFastPoll(anyBusy(st) || planQueuedLocal);
 
   const b = [];
   if (st.history_progress) b.push(`First-time setup: loading price history (${esc(st.history_progress)} symbols)…`);
@@ -402,8 +404,17 @@ function renderTopPick(s) {
   $("planreview").hidden = !hasPlan;
   $("planreview").disabled = !st.ai_enabled || st.top_pick_running || st.top_pick_queued;
   $("planreview").textContent = st.top_pick_running ? "Reviewing…" : st.top_pick_queued ? "Queued…" : "Review plan now";
-  const pbusy = busy(st.top_pick_queued, st.top_pick_running, st.last_top_pick, "reviewing your buy plan", "2–5 min");
-  $("bpsub").innerHTML = pbusy || "the best set of stocks your free cash and risk room allow right now";
+  const pbusy = (st.top_pick_queued || planQueuedLocal || st.top_pick_running)
+    ? busy(st.top_pick_queued || planQueuedLocal, st.top_pick_running, null, "reviewing your buy plan", "2–5 min") : "";
+  if (planQueuedLocal && (st.top_pick_queued || st.top_pick_running ||
+      [st.last_top_pick, st.top_pick_note_at].some((t) => t && new Date(t) > planClickAt) || Date.now() - planClickAt > 300000))
+    planQueuedLocal = false;
+  const lastRv = s.plan_review && s.plan_review.at;
+  const noteRecent = st.top_pick_note && (!lastRv || !st.top_pick_note_at || new Date(st.top_pick_note_at) > new Date(lastRv));
+  $("bpstatus").innerHTML = pbusy || [
+    lastRv ? `${justNow(lastRv) ? '<span class="busy done">✓</span> ' : ""}Last reviewed: <b>${new Date(lastRv).toLocaleString([], {weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})}</b>` : "Not reviewed yet",
+    st.reviews_max ? `${st.reviews_today || 0} of ${st.reviews_max} reviews used today` : "",
+    noteRecent ? `<span class="msg-warn">${esc(st.top_pick_note)}</span>` : ""].filter(Boolean).join(" · ");
   if (!tp) {
     $("toppick").innerHTML = `<div class="empty">${st.top_pick_running ? "Deep review running now (2–5 minutes)…" :
       `The first Top Pick is chosen at ${esc(times.split(" and ")[0])} on the next market day, or press “Re-run top pick”.`}</div>`;
@@ -487,7 +498,11 @@ async function load() {
 
 $("planreview").addEventListener("click", async () => {
   if (!confirm("Have Claude research every stock in the Buy plan now? Takes 2-5 minutes and costs roughly $0.50-0.80.")) return;
+  planQueuedLocal = true;                      // show "Queued" right away, before the server confirms
+  planClickAt = Date.now();
   $("planreview").disabled = true; $("planreview").textContent = "Queued…";
+  $("bpstatus").innerHTML = busy(true, false, null, "", "");
+  scheduleFastPoll(true);
   await fetch("api/toppick", {method: "POST"});
   load();
 });
