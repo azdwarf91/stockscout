@@ -434,6 +434,12 @@ class Engine:
         self.meta["last_top_pick_attempt"] = iso(now_utc())
         self._save_json("meta.json", self.meta)
         self._status(top_pick_running=True, top_pick_note=None)
+        if config.TRADING_ENABLED and config.ALPACA_KEY_ID:
+            try:
+                self.run_plan_review(slot, picks, today)
+            finally:
+                self._status(top_pick_running=False)
+            return
         try:
             deep = toppick.gather(picks, self.history, self.alpaca, self.finnhub, self.sec,
                                   self.etf_feat, self.spy_feat)
@@ -465,6 +471,51 @@ class Engine:
             log.info("top pick (%s): %s %s", slot, res["decision"], res.get("symbol"))
         finally:
             self._status(top_pick_running=False)
+
+    def run_plan_review(self, slot, picks, today):
+        """Deep review of the stocks in the Buy plan (what the account can actually afford)."""
+        from . import sizing
+        pf = trading.portfolio(self.alpaca)
+        st = self.get_state()
+        st["plan_review"] = None                          # size the plan fresh, before this review
+        plan = sizing.buy_plan(pf, st, self.profiles)
+        items = plan["items"][:5]
+        at = iso(now_utc())
+        if not items:
+            reason = ("no room for new positions: cash or the risk limit is used up" if plan["skipped"] or picks
+                      else "no candidates yet")
+            self._publish(plan_review={"at": at, "date": today, "slot": slot, "summary": f"Nothing to review: {reason}.",
+                                       "stocks": [], "model": None},
+                          top_pick={"decision": "none", "headline": "Nothing in the Buy plan to review",
+                                    "no_buy_reason": reason, "at": at, "date": today, "slot": slot})
+            self._status(last_top_pick=at)
+            log.info("plan review skipped: %s", reason)
+            return
+        by_sym = {p["symbol"]: p for p in picks}
+        deep = toppick.gather([{"symbol": i["symbol"], "sector": i.get("sector")} for i in items], self.history,
+                              self.alpaca, self.finnhub, self.sec, self.etf_feat, self.spy_feat)
+        kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
+        res = toppick.run_plan(items, by_sym, deep, self.state.get("spy"), self.state.get("market_note", ""),
+                               regime=(self.state.get("regime") or {}).get("level"), **kwargs)
+        res.update({"at": at, "date": today, "slot": slot})
+        first = next((x for x in res["stocks"] if x["decision"] == "buy_now"), None)
+        if first:
+            p = by_sym.get(first["symbol"], {})
+            tp = dict(first, decision="buy", at=at, date=today, slot=slot, sources=res["sources"],
+                      price=p.get("price"), day_chg=p.get("day_chg"), price_at_pick=p.get("price"),
+                      model=res["model"])
+        else:
+            tp = {"decision": "none", "headline": res["summary"], "no_buy_reason": res["summary"],
+                  "at": at, "date": today, "slot": slot, "model": res["model"]}
+        self._publish(plan_review=res, top_pick=tp)
+        self._status(last_top_pick=at)
+        buys = [x["symbol"] for x in res["stocks"] if x["decision"] == "buy_now"]
+        waits = [x["symbol"] for x in res["stocks"] if x["decision"] == "wait"]
+        skips = [x["symbol"] for x in res["stocks"] if x["decision"] == "skip"]
+        parts = ([f"Buy now: {', '.join(buys)}"] if buys else []) + ([f"Wait: {', '.join(waits)}"] if waits else []) + \
+                ([f"Skip: {', '.join(skips)}"] if skips else [])
+        alerts.send("Buy plan reviewed", " · ".join(parts) + ("\n" + res["summary"] if res["summary"] else ""), tags=["star"])
+        log.info("plan review (%s): %s", slot, parts)
 
     def top_pick_due(self, is_open):
         if self.force_top_pick:
@@ -831,4 +882,3 @@ class Engine:
 
     def start(self):
         threading.Thread(target=self.run_forever, daemon=True, name="engine").start()
-
