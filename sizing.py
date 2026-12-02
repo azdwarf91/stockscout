@@ -1,0 +1,166 @@
+"""Suggested position size: how many shares to buy, given the account, what's already at risk,
+how good the setup is and the market backdrop. Plain math, shown step by step. A suggestion only.
+
+Method: risk a fixed slice of the account (RISK_PER_TRADE_PCT) between the buy price and the stop,
+scaled by setup quality, then apply caps: one-stock limit, total open risk, cash (minus a reserve,
+minus cash already promised to pending buys) and industry concentration."""
+import datetime as dt
+import math
+
+from . import config
+
+CONVICTION = {5: 1.25, 4: 1.0, 3: 0.75, 2: 0.5, 1: 0.0}
+REGIME = {"uptrend": 1.0, "caution": 0.75, "downtrend": 0.5}
+
+
+def _money(x):
+    return f"${x:,.2f}"
+
+
+def account_snapshot(pf):
+    """Equity, free cash and risk already committed, from a trading.portfolio() result."""
+    a = pf["account"]
+    equity = float(a["equity"] or 0)
+    cash = float(a["cash"] or 0)
+    open_risk, notes, sector_value = 0.0, [], {}
+    for p in pf["positions"]:
+        stop = (p.get("stop") or {}).get("price")
+        if stop:
+            open_risk += max(0.0, p["avg"] - stop) * p["qty"]       # risk to the money put in
+        else:
+            open_risk += 0.10 * p["avg"] * p["qty"]
+            notes.append(f"{p['symbol']} has no stop; counted as 10% at risk")
+    pending_cost = 0.0
+    for o in pf.get("pending") or []:
+        qty = float(o.get("qty") or 0) - float(o.get("filled_qty") or 0)
+        lim = float(o.get("limit_price") or 0)
+        pending_cost += qty * lim
+        st = (o.get("stop") or {}).get("price")
+        open_risk += qty * (lim - st) if st else 0.10 * qty * lim
+    return {"equity": equity, "cash": cash, "open_risk": round(open_risk, 2), "pending_cost": round(pending_cost, 2),
+            "notes": notes, "positions": pf["positions"]}
+
+
+def suggest(snap, cand, regime=None, sectors=None, today=None):
+    """cand: symbol, entry, stop, conviction, top_pick, reviewed, earnings, horizon_days, sector.
+    sectors: {symbol: sector} for held stocks. Returns a dict with shares and the reasoning."""
+    today = today or dt.date.today()
+    eq = snap["equity"]
+    entry, stop = cand.get("entry"), cand.get("stop")
+    out = {"symbol": cand["symbol"], "shares": 0, "steps": [], "limits": [], "fits": False}
+    if not eq or not entry or not stop or stop >= entry:
+        out["why_zero"] = "needs a buy price above the stop"
+        return out
+    per_share = entry - stop
+    base = eq * config.RISK_PER_TRADE_PCT / 100
+    steps = [f"{config.RISK_PER_TRADE_PCT:g}% of {_money(eq)} = {_money(base)} risk budget"]
+
+    mult = 1.0
+    conv = cand.get("conviction")
+    m = CONVICTION.get(conv, 0.75) if conv else 0.75
+    steps.append(f"conviction {conv}/5 ×{m:g}" if conv else "no AI conviction (screen only) ×0.75")
+    mult *= m
+    if cand.get("top_pick"):
+        mult *= 1.25
+        steps.append("Top Pick ×1.25")
+    if regime in REGIME and REGIME[regime] != 1.0:
+        mult *= REGIME[regime]
+        steps.append(f"market {regime} ×{REGIME[regime]:g}")
+    if cand.get("reviewed") is False:
+        mult *= 0.5
+        steps.append("not news-reviewed ×0.5")
+    hz = cand.get("horizon_days") or 42
+    if cand.get("earnings"):
+        try:
+            days = (dt.date.fromisoformat(cand["earnings"][:10]) - today).days
+            if 0 <= days <= hz:
+                mult *= 0.5
+                steps.append(f"earnings in {days} days ×0.5")
+        except ValueError:
+            pass
+    mult = min(mult, 1.5)
+    risk = base * mult
+    if mult == 0:
+        out.update(steps=steps, why_zero="conviction too low to buy")
+        return out
+
+    room = eq * config.MAX_TOTAL_RISK_PCT / 100 - snap["open_risk"]
+    limits = []
+    if room < risk:
+        limits.append(f"total-risk limit: {_money(max(room, 0))} left of {config.MAX_TOTAL_RISK_PCT:g}% "
+                      f"({_money(snap['open_risk'])} already at risk)")
+        risk = max(room, 0)
+    steps.append(f"= {_money(risk)} to risk ÷ {_money(per_share)} per share (buy {_money(entry)} − stop {_money(stop)})")
+    by_risk = math.floor(risk / per_share + 1e-9)
+
+    held_value = sum(p["qty"] * p["price"] for p in snap["positions"] if p["symbol"] == cand["symbol"])
+    by_position = math.floor(max(0.0, eq * config.MAX_POSITION_PCT / 100 - held_value) / entry + 1e-9)
+    free_cash = snap["cash"] - snap["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
+    by_cash = math.floor(max(0.0, free_cash) / entry + 1e-9)
+    caps = {"risk": by_risk, "position": by_position, "cash": by_cash}
+    if cand.get("sector") and sectors:
+        same = sum(p["qty"] * p["price"] for p in snap["positions"]
+                   if sectors.get(p["symbol"]) == cand["sector"] and p["symbol"] != cand["symbol"])
+        by_sector = math.floor(max(0.0, eq * config.MAX_SECTOR_PCT / 100 - same - held_value) / entry + 1e-9)
+        caps["industry"] = by_sector
+    shares = max(0, min(caps.values()))
+    labels = {"position": f"one-stock limit {config.MAX_POSITION_PCT:g}% of account ({by_position} shares)",
+              "cash": f"cash: {_money(max(free_cash, 0))} free after the {config.CASH_RESERVE_PCT:g}% reserve"
+                      + (f" and {_money(snap['pending_cost'])} for pending buys" if snap["pending_cost"] else "")
+                      + f" ({by_cash} shares)",
+              "industry": f"industry limit {config.MAX_SECTOR_PCT:g}% in {cand.get('sector')} ({caps.get('industry')} shares)"}
+    for k, v in caps.items():
+        if k != "risk" and v < by_risk:
+            limits.append(labels[k])
+    out.update(shares=shares, dollars=round(shares * entry, 2), pct_equity=shares * entry / eq,
+               risk_dollars=round(shares * per_share, 2), risk_pct=shares * per_share / eq,
+               steps=steps, limits=limits, entry=entry, stop=stop, fits=shares >= 1,
+               one_share_risk_pct=per_share / eq)
+    if shares == 0:
+        if caps["risk"] == 0 and room <= 0:
+            out["why_zero"] = f"no room: {_money(snap['open_risk'])} already at risk (limit {config.MAX_TOTAL_RISK_PCT:g}%)"
+        elif caps["risk"] == 0:
+            out["why_zero"] = (f"1 share risks {_money(per_share)} ({per_share / eq * 100:.1f}% of the account), "
+                               f"over the {_money(risk)} budget")
+        elif caps["cash"] == 0:
+            out["why_zero"] = "not enough free cash"
+        else:
+            out["why_zero"] = limits[-1] if limits else "limits reached"
+    return out
+
+
+def suggest_all(pf, state, profiles=None):
+    """Suggestions for the Top Pick and each top-10 stock, plus the best one that fits."""
+    snap = account_snapshot(pf)
+    regime = (state.get("regime") or {}).get("level")
+    sectors = {p["symbol"]: (profiles or {}).get(p["symbol"], {}).get("sector") for p in pf["positions"]}
+    tp = state.get("top_pick") or {}
+    out = {}
+    picks = state.get("picks") or []
+    for p in picks:
+        plan = p.get("plan") or {}
+        out[p["symbol"]] = suggest(snap, {
+            "symbol": p["symbol"], "entry": plan.get("entry_high"), "stop": plan.get("stop"),
+            "conviction": p.get("conviction"), "earnings": p.get("earnings"),
+            "top_pick": tp.get("decision") == "buy" and tp.get("symbol") == p["symbol"],
+            "horizon_days": _hz(p.get("horizon")), "sector": p.get("sector"), "reviewed": True}, regime, sectors)
+    if tp.get("decision") == "buy" and tp.get("symbol") and tp["symbol"] not in out:
+        plan = tp.get("plan") or {}
+        out[tp["symbol"]] = suggest(snap, {
+            "symbol": tp["symbol"], "entry": plan.get("entry_high"), "stop": plan.get("stop"),
+            "conviction": tp.get("conviction"), "top_pick": True, "horizon_days": _hz(tp.get("horizon")),
+            "sector": tp.get("sector"), "reviewed": True}, regime, sectors)
+    held = {p["symbol"] for p in pf["positions"]}
+    best = next((p["symbol"] for p in picks if p["symbol"] not in held and out.get(p["symbol"], {}).get("fits")), None)
+    return {"by_symbol": out, "best_fit": best,
+            "account": {"equity": snap["equity"], "open_risk": snap["open_risk"],
+                        "open_risk_pct": snap["open_risk"] / snap["equity"] if snap["equity"] else None,
+                        "risk_limit_pct": config.MAX_TOTAL_RISK_PCT, "pending_cost": snap["pending_cost"],
+                        "notes": snap["notes"]},
+            "settings": {"risk_pct": config.RISK_PER_TRADE_PCT, "max_position_pct": config.MAX_POSITION_PCT,
+                         "max_total_risk_pct": config.MAX_TOTAL_RISK_PCT, "cash_reserve_pct": config.CASH_RESERVE_PCT}}
+
+
+def _hz(text):
+    from .exits import horizon_days
+    return horizon_days(text)
