@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-from . import alerts, compare, config, exits, swaps, trading
+from . import alerts, compare, config, exits, sizing, swaps, trading
 from .clients import BrokerError
 from .engine import Engine
 
@@ -119,6 +119,11 @@ def _portfolio(_):
                     "email": (em[:2] + "***" + em[em.index("@"):]) if "@" in em else None,
                     "recent": alerts.SENT[-5:], "email_error": alerts.STATUS.get("email_error"),
                     "token": bool(config.NTFY_TOKEN)}
+    try:
+        pf["sizes"] = sizing.suggest_all(pf, engine.get_state(), engine.profiles)
+    except Exception as e:
+        logging.getLogger("sizing").exception("sizing failed")
+        pf["sizes"] = {"error": str(e)}
     sw = engine.get_state().get("swaps") or {}
     pf["swaps"] = {k: sw.get(k) for k in ("at", "summary", "model")}
     try:
@@ -212,6 +217,26 @@ async def t_sell(request):
     return await _trade_call(request, lambda b: trading.sell_now(engine.alpaca, b["symbol"]))
 
 
+def _size_one(b):
+    sym = str(b.get("symbol", "")).upper()
+    ctx = engine.trade_context(sym)
+    pf = trading.portfolio(engine.alpaca)
+    snap = sizing.account_snapshot(pf)
+    sectors = {p["symbol"]: (engine.profiles.get(p["symbol"]) or {}).get("sector") for p in pf["positions"]}
+    from .exits import horizon_days
+    cand = {"symbol": sym, "entry": trading._num(b.get("limit")), "stop": trading._num(b.get("stop")),
+            "conviction": ctx.get("conviction"), "top_pick": ctx.get("top_pick"), "earnings": ctx.get("earnings"),
+            "horizon_days": horizon_days(ctx.get("horizon")), "sector": ctx.get("sector"),
+            "reviewed": ctx.get("reviewed", False)}
+    res = sizing.suggest(snap, cand, (ctx.get("regime") or {}).get("level"), sectors)
+    res["open_risk"] = snap["open_risk"]
+    return res
+
+
+async def t_size(request):
+    return await _trade_call(request, _size_one, need_pin=False)
+
+
 async def t_scorecard(request):
     return await _trade_call(request, lambda b: engine.scorecard(), need_pin=False)
 
@@ -251,6 +276,8 @@ app = Starlette(routes=[Route("/", index), Route("/api/state", state),
                         Route("/api/trade/swapcheck", t_swapcheck, methods=["POST"]),
                         Route("/api/trade/swap", t_swap, methods=["POST"]),
                         Route("/api/trade/scorecard", t_scorecard),
+                        Route("/api/trade/size", t_size, methods=["POST"]),
                         Route("/api/alerts/test", t_test_alert, methods=["POST"]),
                         Route("/healthz", health)],
                 lifespan=lifespan)
+
