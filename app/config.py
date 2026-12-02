@@ -1,5 +1,3 @@
-
-
 """All settings come from environment variables (the .env file on the server)."""
 import os
 
@@ -98,3 +96,6 @@ MAX_TOTAL_RISK_PCT = _f("MAX_TOTAL_RISK_PCT", 6)      # all open stops together
 CASH_RESERVE_PCT = _f("CASH_RESERVE_PCT", 10)         # keep this much cash free
 MAX_SECTOR_PCT = _f("MAX_SECTOR_PCT", 50)             # most of the account in one industry
 MIN_POSITION_PCT = _f("MIN_POSITION_PCT", 5)          # buy plan skips positions smaller than this
+# Buy plan: fill the total risk budget (each stock up to RISK_PER_TRADE_PCT) instead of shrinking
+# every position by conviction/market. false = the cautious, shrunk sizes.
+FILL_RISK_BUDGET = _s("FILL_RISK_BUDGET", "true").lower() in ("1", "true", "yes")
