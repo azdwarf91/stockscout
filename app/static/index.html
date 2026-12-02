@@ -767,7 +767,7 @@ function renderBuyPlan(bp) {
   $("tpsection").hidden = true; $("planreview").hidden = false;
   document.querySelectorAll("tr.pdetail").forEach((r) => { if (!r.hidden) openPlan.add(r.dataset.sym); else openPlan.delete(r.dataset.sym); });
   const spent = bp.items.reduce((a, i) => a + i.dollars, 0), risk = bp.items.reduce((a, i) => a + i.risk, 0);
-  const head = `<div class="note" style="margin-bottom:8px">Free cash ${money(bp.free_cash)} (after keeping ${money(bp.reserve)} in reserve) ·
+  const head = bp.paused ? `<div class="regime downtrend" style="margin:0 0 8px"><b>New buys paused.</b> ${esc(bp.paused)}</div>` : `<div class="note" style="margin-bottom:8px">Free cash ${money(bp.free_cash)} (after keeping ${money(bp.reserve)} in reserve) ·
     risk room ${money(bp.risk_room)}. ${bp.items.length ? `<b>${bp.items.length} position${bp.items.length > 1 ? "s" : ""}</b> using ${money(spent)} and risking ${money(risk)}; ${money(bp.leftover_cash)} cash left over.`
       : "<b>Nothing fits right now.</b>"}</div>
     ${bp.review_summary ? `<div class="verdict" style="margin-bottom:8px"><b>Claude's review (${ago(bp.review_at)}):</b> ${esc(bp.review_summary)}</div>` : ""}`;
