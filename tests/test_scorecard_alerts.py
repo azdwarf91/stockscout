@@ -122,3 +122,28 @@ def test_engine_fill_alerts_and_summary(b):
         assert title == "Stock Scout daily summary" and email is True
     finally:
         alerts.send = orig
+
+
+def test_email_refused_still_sends_push():
+    config.ALERT_EMAIL = "me@example.com"
+    config.NTFY_TOKEN = "tk_abc"
+    alerts.STATUS.clear()
+    calls = []
+
+    class R:
+        def __init__(self, code, body=""):
+            self.status_code, self.text = code, body
+        def json(self):
+            return {"error": "invalid request: anonymous email sending is not allowed"}
+    codes = [400, 200]
+
+    def post(url, data, headers, timeout):
+        calls.append(dict(headers))
+        return R(codes.pop(0) if codes else 200)
+    assert alerts.send("t", "m", email=True, transport=post) is True
+    assert calls[0]["Email"] and calls[0]["Authorization"] == "Bearer tk_abc" and "Email" not in calls[1]
+    assert "anonymous" in alerts.STATUS["email_error"]
+    alerts.send("t2", "m2", email=True, transport=post)          # email now off: single call, no Email header
+    assert len(calls) == 3 and "Email" not in calls[2]
+    config.NTFY_TOKEN = ""
+    alerts.STATUS.clear()

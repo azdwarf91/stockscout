@@ -38,10 +38,15 @@ def topic():
         return t
 
 
+STATUS = {"email_error": None, "last_error": None}
+
+
 def send(title, message, priority="default", tags=None, email=False, transport=None):
-    """Send one alert. Never raises: alerts must not break trading."""
+    """Send one alert. Never raises: alerts must not break trading. If the email copy is refused,
+    the phone notification is sent anyway."""
+    want_email = bool(email and config.ALERT_EMAIL and not STATUS.get("email_off"))
     rec = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "title": title,
-           "message": message, "email": bool(email and config.ALERT_EMAIL)}
+           "message": message, "email": want_email}
     SENT.append(rec)
     del SENT[:-30]
     if not config.ALERTS_ENABLED:
@@ -53,22 +58,44 @@ def send(title, message, priority="default", tags=None, email=False, transport=N
         headers["Tags"] = ",".join(tags)
     if config.SITE_DOMAIN:
         headers["Click"] = f"https://{config.SITE_DOMAIN}"
-    if email and config.ALERT_EMAIL:
+    if config.NTFY_TOKEN:
+        headers["Authorization"] = f"Bearer {config.NTFY_TOKEN}"
+    if want_email:
         headers["Email"] = config.ALERT_EMAIL
     post = transport or requests.post
+    url = f"{config.NTFY_URL}/{topic()}"
     try:
-        r = post(f"{config.NTFY_URL}/{topic()}", data=message.encode("utf-8"), headers=headers, timeout=10)
-        if getattr(r, "status_code", 200) >= 400:
-            log.warning("ntfy %s: %s", r.status_code, getattr(r, "text", "")[:200])
-            if email and r.status_code == 429:
-                # email quota used up: still deliver the phone push
-                headers.pop("Email", None)
-                post(f"{config.NTFY_URL}/{topic()}", data=message.encode("utf-8"), headers=headers, timeout=10)
+        r = post(url, data=message.encode("utf-8"), headers=headers, timeout=10)
+        code = getattr(r, "status_code", 200)
+        if code >= 400 and "Email" in headers:
+            err = _err_text(r)
+            log.warning("ntfy email refused (%s): %s; sending phone alert only", code, err)
+            STATUS["email_error"] = err
+            if code != 429:                      # not just today's quota: stop trying until restart
+                STATUS["email_off"] = True
+            rec["email"] = False
+            headers.pop("Email")
+            r = post(url, data=message.encode("utf-8"), headers=headers, timeout=10)
+            code = getattr(r, "status_code", 200)
+        if code >= 400:
+            STATUS["last_error"] = f"ntfy {code}: {_err_text(r)}"
+            log.warning("%s", STATUS["last_error"])
             return False
+        if rec["email"]:
+            STATUS["email_error"] = None
+        STATUS["last_error"] = None
         return True
     except Exception as e:
+        STATUS["last_error"] = str(e)
         log.warning("alert failed: %s", e)
         return False
+
+
+def _err_text(r):
+    try:
+        return r.json().get("error") or r.text[:200]
+    except Exception:
+        return (getattr(r, "text", "") or "")[:200]
 
 
 def error(where, msg):

@@ -117,7 +117,8 @@ def _portfolio(_):
     em = config.ALERT_EMAIL
     pf["alerts"] = {"enabled": config.ALERTS_ENABLED, "topic": alerts.topic(),
                     "email": (em[:2] + "***" + em[em.index("@"):]) if "@" in em else None,
-                    "recent": alerts.SENT[-5:]}
+                    "recent": alerts.SENT[-5:], "email_error": alerts.STATUS.get("email_error"),
+                    "token": bool(config.NTFY_TOKEN)}
     sw = engine.get_state().get("swaps") or {}
     pf["swaps"] = {k: sw.get(k) for k in ("at", "summary", "model")}
     try:
@@ -220,7 +221,8 @@ async def t_test_alert(request):
         ok = alerts.send("Stock Scout test alert", "If you can read this, phone alerts work."
                          + (" A copy was sent to your email." if config.ALERT_EMAIL else ""),
                          tags=["bell"], email=True)
-        return {"ok": ok, "topic": alerts.topic()}
+        return {"ok": ok, "topic": alerts.topic(), "email_sent": bool(ok and alerts.SENT and alerts.SENT[-1]["email"]),
+                "email_error": alerts.STATUS.get("email_error"), "error": None if ok else alerts.STATUS.get("last_error")}
     return await _trade_call(request, go)
 
 

@@ -597,13 +597,16 @@ async function loadPortfolio() {
   }
   const al = j.alerts || {};
   const alHtml = al.enabled ? `<div class="alertline rowbtn"><span>📱 Phone alerts: in the <b>ntfy</b> app, subscribe to <code>${esc(al.topic)}</code>
-      ${al.email ? ` · email copies to ${esc(al.email)}` : " · no email set"}${al.recent && al.recent.length ? ` · last: “${esc(al.recent[al.recent.length - 1].title)}” ${ago(al.recent[al.recent.length - 1].at)}` : ""}</span>
+      ${al.email ? (al.email_error ? ` · <span class="msg-warn" title="${esc(al.email_error)}">email copies off: ${al.token ? "refused by ntfy" : "needs an ntfy account token"}</span>` : ` · email copies to ${esc(al.email)}`) : " · no email set"}${al.recent && al.recent.length ? ` · last: “${esc(al.recent[al.recent.length - 1].title)}” ${ago(al.recent[al.recent.length - 1].at)}` : ""}</span>
       <button class="btn-sm" id="testalert">Send test alert</button></div>` : "";
   $("portfolio").innerHTML = tiles + alHtml + mgLine + pos + swHtml + pend + other + logs;
   if ($("testalert")) $("testalert").onclick = async () => {
     const r = await api("api/alerts/test", {pin: needPin()});
     if (r.ok === false && r.error) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
-    alert(r.ok ? "Test alert sent. Check the ntfy app (and your email in a minute)." : "Sending failed; check the topic and try again.");
+    if (!r.ok) { alert("Sending failed: " + (r.error || "unknown error")); return; }
+    alert("Test alert sent to the ntfy app." + (r.email_sent ? " An email copy is on its way."
+      : r.email_error ? "\n\nEmail copy not sent: " + r.email_error + (/anonymous/i.test(r.email_error) ? "\nEmail needs a free ntfy.sh account token (NTFY_TOKEN) - see the setup steps." : "") : ""));
+    loadPortfolio();
   };
   openCmp.forEach((id) => { const d = document.getElementById(id); if (d) d.open = true; });
   if ($("swapcheck")) $("swapcheck").onclick = async () => {

@@ -80,7 +80,8 @@ AI_AFTER_CLOSE = _s("AI_AFTER_CLOSE", "false").lower() in ("1", "true", "yes")  
 
 # --- Alerts (ntfy.sh: phone push + optional email forwarding) ---
 NTFY_URL = _s("NTFY_URL", "https://ntfy.sh")
-NTFY_TOPIC = _s("NTFY_TOPIC")            # blank -> a private random topic is created and shown on the page
+NTFY_TOPIC = _s("NTFY_TOPIC")
+NTFY_TOKEN = _s("NTFY_TOKEN")            # free ntfy.sh account token (tk_...): needed for email copies            # blank -> a private random topic is created and shown on the page
 ALERT_EMAIL = _s("ALERT_EMAIL")
 ALERTS_ENABLED = _s("ALERTS_ENABLED", "true").lower() in ("1", "true", "yes")
 SITE_DOMAIN = _s("SITE_DOMAIN")
