@@ -1,3 +1,5 @@
+
+
 """All settings come from environment variables (the .env file on the server)."""
 import os
 
@@ -95,4 +97,4 @@ MAX_POSITION_PCT = _f("MAX_POSITION_PCT", 35)         # most of the account in o
 MAX_TOTAL_RISK_PCT = _f("MAX_TOTAL_RISK_PCT", 6)      # all open stops together
 CASH_RESERVE_PCT = _f("CASH_RESERVE_PCT", 10)         # keep this much cash free
 MAX_SECTOR_PCT = _f("MAX_SECTOR_PCT", 50)             # most of the account in one industry
-
+MIN_POSITION_PCT = _f("MIN_POSITION_PCT", 5)          # buy plan skips positions smaller than this
