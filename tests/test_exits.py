@@ -50,7 +50,7 @@ def test_stop_stays_below_price():
 
 
 def test_earnings_guard():
-    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    tomorrow = "2026-12-02"   # the day after the fixed "today" below
     ch = exits.plan_changes("X", pos(106), rec(), F, tomorrow, today=dt.date(2026, 12, 1))  # a Tuesday
     assert ch["stop"] == 104 and "earnings" in ch["reasons"][0]
     ch = exits.plan_changes("X", pos(98), rec(), F, tomorrow, today=dt.date(2026, 12, 1))   # losing: no guard
