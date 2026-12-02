@@ -205,3 +205,97 @@ def run(picks, deep, spy_out, market_note, runner=None, regime=None):
                        "plan": ({k: round(float(v), 2) for k, v in plan.items()} if ok else p.get("plan")),
                        "plan_source": "ai" if ok else "default"})
     return result
+
+
+# ------------------------------------------------------------------ Buy plan review
+PLAN_SYSTEM = """You are a careful portfolio manager advising one individual investor with a small \
+account who usually holds for days to months. You get the stocks in their BUY PLAN: the best-ranked \
+stocks their cash and risk limits allow right now, each already sized (shares, cost, loss if stopped). \
+Each comes with the screen numbers, an analyst's first-pass thesis, recent price/volume, earnings \
+surprises, insider transactions, SEC filings, sector-ETF strength, news articles and analyst ratings.
+
+For EACH stock decide:
+- "buy_now": good setup and the price is in or near the buy zone
+- "wait": good stock but the entry is poor right now (extended above the zone, earnings imminent, \
+waiting for a pullback or confirmation); say what to wait for
+- "skip": do not buy (thesis weak or broken, dilution, heavy insider selling, bad news, poor reward:risk)
+
+Look as hard for reasons NOT to buy as reasons to buy. Use web search sparingly (a few searches) to \
+check the latest news on the stocks you are least sure about. Respect market.regime: in "caution" \
+be pickier; in "downtrend" only exceptional setups get buy_now. Use only the data provided plus what \
+your searches return; never invent facts. Plain English, specific numbers.
+
+You may adjust a stock's plan (stop < entry_low <= entry_high < target, near the current price); \
+leave the numbers null to keep the given plan.
+
+End your reply with ONLY this JSON object (no text after it):
+{"summary": "1-2 sentences on the plan overall and the market",
+ "stocks": [{"symbol": "...", "decision": "buy_now" | "wait" | "skip",
+   "headline": "one line", "why_now": "2-4 sentences",
+   "bull_case": ["..."], "bear_case": ["..."],
+   "invalidation": "what would prove it wrong",
+   "wait_for": "only for wait: the condition or price",
+   "entry_low": null, "entry_high": null, "stop": null, "target": null,
+   "horizon": "e.g. 3-8 weeks", "conviction": 1-5,
+   "web_findings": "1-2 sentences on what the searches showed (or empty)"}]}"""
+
+
+def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None):
+    """items: Buy plan rows (symbol, shares, dollars, risk, entry, stop, target...)."""
+    runner = runner or clients.claude
+    cands = []
+    for it in items:
+        p = picks_by_sym.get(it["symbol"], {})
+        c = _candidate(p, deep) if p else {"symbol": it["symbol"], "deep": deep.get(it["symbol"], {})}
+        c["position"] = {k: it.get(k) for k in ("shares", "dollars", "risk", "pct_equity")}
+        c["plan"] = {"entry_low": it.get("entry_low"), "entry_high": it.get("entry"), "stop": it.get("stop"),
+                     "target": it.get("target")}
+        cands.append(c)
+    payload = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+               "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands}
+    tools = None
+    if config.TOP_PICK_WEB_SEARCH:
+        tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": config.WEB_SEARCH_MAX_USES}]
+    text, usage, meta = runner(PLAN_SYSTEM, "Buy plan (prices ~15 minutes delayed):\n" +
+                               json.dumps(payload, separators=(",", ":"), default=str),
+                               max_tokens=10000, model=config.TOP_PICK_MODEL, tools=tools, return_meta=True)
+    data = _extract_json(text)
+    by_item = {it["symbol"]: it for it in items}
+    stocks = []
+    for s in data.get("stocks", []):
+        sym = str(s.get("symbol", "")).upper()
+        if sym not in by_item or any(x["symbol"] == sym for x in stocks):
+            continue
+        it = by_item[sym]
+        dec = s.get("decision") if s.get("decision") in ("buy_now", "wait", "skip") else "wait"
+        plan = {"entry_low": it.get("entry_low"), "entry_high": it.get("entry"), "stop": it.get("stop"),
+                "target": it.get("target")}
+        src = "plan"
+        try:
+            new = {k: float(s[k]) for k in ("entry_low", "entry_high", "stop", "target")}
+            price = float((picks_by_sym.get(sym) or {}).get("price") or it.get("entry"))
+            if 0 < new["stop"] < new["entry_low"] <= new["entry_high"] < new["target"] and \
+                    0.5 * price < new["entry_low"] and new["entry_high"] < 1.5 * price:
+                plan, src = {k: round(v, 2) for k, v in new.items()}, "ai"
+        except (KeyError, TypeError, ValueError):
+            pass
+        try:
+            conv = max(1, min(5, int(s.get("conviction") or 3)))
+        except (TypeError, ValueError):
+            conv = 3
+        d = dict(deep.get(sym) or {})
+        for k in ("last_30_closes", "last_30_volumes_k"):
+            d.pop(k, None)
+        for a in d.get("articles") or []:
+            a.pop("text", None)
+        stocks.append({"symbol": sym, "decision": dec, "headline": s.get("headline", ""),
+                       "why_now": s.get("why_now", ""), "bull_case": s.get("bull_case") or [],
+                       "bear_case": s.get("bear_case") or [], "invalidation": s.get("invalidation", ""),
+                       "wait_for": s.get("wait_for", ""), "horizon": s.get("horizon", ""), "conviction": conv,
+                       "web_findings": s.get("web_findings", ""), "plan": plan, "plan_source": src, "deep": d,
+                       "name": (picks_by_sym.get(sym) or {}).get("name"), "sector": (picks_by_sym.get(sym) or {}).get("sector"),
+                       "price_at_review": (picks_by_sym.get(sym) or {}).get("price")})
+    if not stocks:
+        raise ValueError("plan review returned no usable stocks")
+    return {"summary": data.get("summary", ""), "stocks": stocks, "sources": meta.get("citations", [])[:10],
+            "searches": meta.get("queries", []), "usage": usage, "model": config.TOP_PICK_MODEL}
