@@ -88,10 +88,54 @@ def simulate_plan(bars, i, plan):
         if lo <= stop:
             exit_px = min(o, stop)          # a gap down fills at the open, below the stop
             return (exit_px - entry) / risk, "stop"
-        if h >= target:
+        if target is not None and h >= target:
             exit_px = max(o, target)        # a gap up fills at the open, above the target
             return (exit_px - entry) / risk, "target"
     return (bars["c"][last] - entry) / risk, "time"
+
+
+# ------------------------------------------------------------------ versions to compare
+def _uptrend(f):
+    return bool(f["sma200"] and f["sma50"] and f["price"] > f["sma200"] and f["sma50"] > f["sma200"])
+
+
+def _no_pen(r):
+    return sum(v for k, v in r["parts"].items() if k != "penalty")
+
+
+# key: (label, filter or None, sort key). All use the live 3-per-industry cap. Rows arrive scored.
+VARIANTS = [
+    ("current", "Current score (live today)", None, lambda r: r["score"]),
+    ("no_penalty", "Current score without the penalties", None, _no_pen),
+    ("mom", "Momentum only", None, lambda r: r["f"]["mom"]),
+    ("mom_trend", "Momentum, uptrends only", lambda r: _uptrend(r["f"]), lambda r: r["f"]["mom"]),
+    ("mom_trend_calm", "Momentum, uptrends only, skip very volatile (ATR > 5%)",
+     lambda r: _uptrend(r["f"]) and r["f"]["atr_pct"] <= 0.05, lambda r: r["f"]["mom"]),
+    ("mom_risk_adj", "Momentum ÷ volatility, uptrends only", lambda r: _uptrend(r["f"]),
+     lambda r: r["f"]["mom"] / max(r["f"]["atr_pct"], 0.005)),
+    ("near_high", "Closest to 52-week high, uptrends only", lambda r: _uptrend(r["f"]),
+     lambda r: (r["f"]["off_high"], r["f"]["mom"])),
+]
+
+
+def _exit_plans(f):
+    """Exit rules to compare. Returns {key: {stop, target}}; target None = hold to the month end."""
+    p, atr, cur = f["price"], f["atr"], levels_cur(f)
+    cur_risk = p - cur["stop"]
+    return {
+        "current": cur,
+        "cur_3to1": {"stop": cur["stop"], "target": p + 3 * cur_risk},
+        "wide_2to1": {"stop": max(p - 3 * atr, p * 0.75), "target": p + 2 * min(3 * atr, p * 0.25)},
+        "wide_hold": {"stop": max(p - 3 * atr, p * 0.75), "target": None},
+    }
+
+
+EXITS = [("current", "Current: ATR stop, 2:1 target"), ("cur_3to1", "Same stop, 3:1 target"),
+         ("wide_2to1", "Wider 3×ATR stop, 2:1 target"), ("wide_hold", "Wider 3×ATR stop, no target (hold the month)")]
+
+
+def levels_cur(f):
+    return scoring.levels(f)
 
 
 def run(data, sectors, years, progress=print):
@@ -133,6 +177,27 @@ def run(data, sectors, years, progress=print):
             if res:
                 plans.append({"r": res[0], "how": res[1]})
         by_mom = sorted(rows, key=lambda r: r["f"]["mom"] or -9, reverse=True)[:TOP]
+        variants = {}
+        for key, _label, flt, sk in VARIANTS:
+            cand = [r for r in rows if flt is None or flt(r)]
+            cand.sort(key=sk, reverse=True)
+            picks = scoring.pick_with_sector_cap(cand, TOP)
+            if len(picks) < 5:
+                variants[key] = None          # not enough stocks passed (e.g. a bear market): sits in cash
+                continue
+            ex = {}
+            for r in picks:
+                for ek, pl in _exit_plans(r["f"]).items():
+                    res = simulate_plan(data[r["symbol"]], r["k"], pl)
+                    if res:
+                        ex.setdefault(ek, []).append(
+                            {"r": res[0], "ret": res[0] * (r["f"]["price"] - pl["stop"]) / r["f"]["price"]})
+            variants[key] = {"ret": float(np.mean([r["fwd"] for r in picks])),
+                             "atr": float(np.mean([r["f"]["atr_pct"] for r in picks])),
+                             "exits": {ek: {"r": float(np.mean([t["r"] for t in v])),
+                                            "ret": float(np.mean([t["ret"] for t in v])),
+                                            "win": sum(1 for t in v if t["r"] > 0) / len(v), "n": len(v)}
+                                       for ek, v in ex.items()}}
         spy_fwd = spy["c"][ri + HOLD] / spy["c"][ri] - 1
         periods.append({
             "date": day, "n_eligible": len(rows),
@@ -143,7 +208,7 @@ def run(data, sectors, years, progress=print):
             "universe": float(np.mean([r["fwd"] for r in rows])),
             "momentum_only": float(np.mean([r["fwd"] for r in by_mom])),
             "spy": float(spy_fwd), "regime": (scoring.regime(spy_f) or {}).get("level"),
-            "plan_trades": plans, "top_symbols": [r["symbol"] for r in top]})
+            "plan_trades": plans, "top_symbols": [r["symbol"] for r in top], "variants": variants})
         if n % 10 == 0:
             progress(f"Simulated {n + 1}/{len(rebal)} weeks ({time.time() - t0:.0f}s)")
     return periods
@@ -184,7 +249,9 @@ def summarize(periods, years):
                             "beat": sum(1 for p in sub if p["top10"] > p["spy"]) / len(sub),
                             "plan_avg_r": float(np.mean([t["r"] for p in sub for t in p["plan_trades"]]))
                             if any(p["plan_trades"] for p in sub) else None}
+    variants = summarize_variants(P)
     return {
+        "variants": variants, "best": pick_best(variants),
         "years": years, "weeks": len(P), "from": P[0]["date"], "to": P[-1]["date"],
         "avg_eligible": int(np.mean([p["n_eligible"] for p in P])),
         "avg_month": {k: avg(k) for k in ("top10", "rank11_50", "rank51_200", "bottom_half", "universe",
@@ -199,6 +266,46 @@ def summarize(periods, years):
         "regimes": regimes,
         "verdict": verdict(avg("top10"), avg("spy"), avg("universe"), beat, float(np.mean(rs)) if rs else None,
                            avg("rank11_50"), avg("bottom_half"))}
+
+
+def summarize_variants(P):
+    half = len(P) // 2
+    out = []
+    for key, label, _f, _s in VARIANTS:
+        def ret(p):
+            v = (p.get("variants") or {}).get(key)
+            return v["ret"] if v else 0.0          # sitting in cash when nothing qualifies
+        rets = [ret(p) for p in P]
+        excess = [ret(p) - p["spy"] for p in P]
+        comp, dd = _compound([ret(p) for p in P[::4]])
+        exits = {}
+        for ek, _lbl in EXITS:
+            vals = [p["variants"][key]["exits"][ek] for p in P
+                    if (p.get("variants") or {}).get(key) and ek in p["variants"][key]["exits"]]
+            n = sum(v["n"] for v in vals)
+            if n:
+                exits[ek] = {"r": sum(v["r"] * v["n"] for v in vals) / n,
+                             "ret": sum(v["ret"] * v["n"] for v in vals) / n,
+                             "win": sum(v["win"] * v["n"] for v in vals) / n, "n": n}
+        held = [p["variants"][key] for p in P if (p.get("variants") or {}).get(key)]
+        out.append({"key": key, "label": label, "avg": float(np.mean(rets)),
+                    "vs_spy": float(np.mean(excess)),
+                    "beat": sum(1 for x in excess if x > 0) / len(P),
+                    "half1": float(np.mean(excess[:half])), "half2": float(np.mean(excess[half:])),
+                    "compound": comp, "maxdd": dd, "cash_weeks": len(P) - len(held),
+                    "atr": float(np.mean([v["atr"] for v in held])) if held else None, "exits": exits})
+    return out
+
+
+def pick_best(variants):
+    """Best = highest average edge over the S&P 500 among versions that beat it in BOTH halves of the
+    period and did not fall much further than the S&P at their worst. None if nothing qualifies."""
+    ok = [v for v in variants if v["half1"] > 0 and v["half2"] > 0]
+    if not ok:
+        return None
+    best = max(ok, key=lambda v: v["vs_spy"] / max(abs(v["maxdd"]), 0.05))
+    ex = max(best["exits"].items(), key=lambda kv: kv[1]["r"]) if best["exits"] else (None, None)
+    return {"key": best["key"], "label": best["label"], "exit": ex[0]}
 
 
 def verdict(top, spy, uni, beat, plan_r, mid, bottom):
@@ -227,6 +334,47 @@ def verdict(top, spy, uni, beat, plan_r, mid, bottom):
 
 
 # ------------------------------------------------------------------ report
+def variants_html(s):
+    V = s.get("variants") or []
+    if not V:
+        return ""
+    best = s.get("best")
+    if best:
+        exl = dict(EXITS).get(best["exit"], "")
+        rec = (f"<b>Best version: {html.escape(best['label'])}</b>, with exits “{html.escape(exl)}”. It beat the "
+               f"S&amp;P 500 in both halves of the period and has the best edge for the size of its worst drop.")
+    else:
+        rec = "<b>No version beat the S&amp;P 500 in both halves of the period.</b> None is clearly better than the index."
+    def vol(x):
+        return "–" if x is None else f"{x * 100:.1f}%"
+    hl = ' style="background:#eaf6ee"'
+    rows = "".join(
+        f"<tr{hl if best and v['key'] == best['key'] else ''}><td>{html.escape(v['label'])}</td>"
+        f"<td>{pct(v['avg'])}</td><td>{pct(v['vs_spy'])}</td><td>{v['beat'] * 100:.0f}%</td>"
+        f"<td>{pct(v['half1'])} / {pct(v['half2'])}</td><td>{pct(v['compound'], 0)}</td><td>{pct(v['maxdd'], 0)}</td>"
+        f"<td>{vol(v['atr'])}</td></tr>" for v in V)
+    erows = ""
+    for v in V:
+        cells = "".join(
+            (f"<td>{v['exits'][ek]['r']:+.2f}R · {pct(v['exits'][ek]['ret'])} · {v['exits'][ek]['win'] * 100:.0f}% win</td>"
+             if ek in v["exits"] else "<td>–</td>") for ek, _ in EXITS)
+        erows += f"<tr><td>{html.escape(v['label'])}</td>{cells}</tr>"
+    ehead = "".join(f"<th>{html.escape(lbl)}</th>" for _, lbl in EXITS)
+    return f"""<h2>Which version of the screen works best?</h2>
+<div class="box">{rec}</div>
+<p class="m">Every version picks 10 stocks a week (max 3 per industry) using only data known that day. “vs S&amp;P” is the
+average monthly gain above the S&amp;P 500. The two halves check it was not luck in one stretch. Weeks where fewer than
+5 stocks qualify count as cash (0%). “Volatility” is the picks' typical daily range: higher means bumpier.</p>
+<table><tr><th>Version</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>vs S&amp;P: 1st / 2nd half</th>
+<th>Growth of $1</th><th>Worst drop</th><th>Volatility</th></tr>{rows}
+<tr><td>S&amp;P 500 (SPY)</td><td>{pct(s['avg_month']['spy'])}</td><td>–</td><td>–</td><td>–</td>
+<td>{pct(s['compound']['spy'], 0)}</td><td>{pct(s['compound']['spy_maxdd'], 0)}</td><td>–</td></tr></table>
+<h2>Which exits work best?</h2>
+<p class="m">Each version's picks traded with different stop/target rules, held at most a month. Each cell shows the
+average result in R (what matters with 2%-risk sizing), the average % gain per trade, and the win rate.</p>
+<div style="overflow-x:auto"><table><tr><th>Version</th>{ehead}</tr>{erows}</table></div>"""
+
+
 def pct(x, d=1):
     return "–" if x is None else f"{x * 100:+.{d}f}%"
 
@@ -256,7 +404,9 @@ td:first-child,th:first-child{{text-align:left}}th{{background:#eef1f6;font-size
 <p class="m">{s['weeks']} weekly picks from {s['from']} to {s['to']} · about {s['avg_eligible']} eligible stocks each week ·
 each pick held {HOLD} trading days (about a month) · generated {dt.datetime.now().strftime('%b %d, %Y %I:%M %p')}</p>
 <div class="box"><b>Verdict</b><ul>{ver}</ul></div>
-<h2>Average one-month return</h2><table><tr><th>Group</th><th>Avg per month</th></tr>{rows}</table>
+{variants_html(s)}
+<h2>Detail: the current score</h2>
+<h2 style="font-size:17px">Average one-month return</h2><table><tr><th>Group</th><th>Avg per month</th></tr>{rows}</table>
 <p>Top 10 beat the S&amp;P 500 in <b>{s['beat_spy_pct'] * 100:.0f}%</b> of weeks.</p>
 <h2>Growth of $1 (non-overlapping months)</h2><table><tr><th></th><th>Total</th><th>Worst drop</th></tr>
 <tr><td>Screen top 10</td><td>{pct(c['top10'])}</td><td>{pct(c['top10_maxdd'])}</td></tr>
