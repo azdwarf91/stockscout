@@ -121,7 +121,6 @@ def _portfolio(_):
                     "token": bool(config.NTFY_TOKEN)}
     try:
         pf["sizes"] = sizing.suggest_all(pf, engine.get_state(), engine.profiles)
-        pf["buy_plan"] = sizing.buy_plan(pf, engine.get_state(), engine.profiles)
     except Exception as e:
         logging.getLogger("sizing").exception("sizing failed")
         pf["sizes"] = {"error": str(e)}
