@@ -252,6 +252,16 @@ async def t_test_alert(request):
     return await _trade_call(request, go)
 
 
+async def backtest_report(request):
+    if not _authorized(request):
+        return _deny()
+    path = os.path.join(config.DATA_DIR, "backtest", "report.html")
+    if not os.path.exists(path):
+        return PlainTextResponse("No backtest yet. In the droplet console run:\n"
+                                 "cd /root/stockscout && docker compose exec app python -m app.backtest")
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 async def health(request):
     return PlainTextResponse("ok")
 
@@ -279,5 +289,6 @@ app = Starlette(routes=[Route("/", index), Route("/api/state", state),
                         Route("/api/trade/scorecard", t_scorecard),
                         Route("/api/trade/size", t_size, methods=["POST"]),
                         Route("/api/alerts/test", t_test_alert, methods=["POST"]),
+                        Route("/backtest", backtest_report),
                         Route("/healthz", health)],
                 lifespan=lifespan)
