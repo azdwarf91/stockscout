@@ -138,6 +138,10 @@
   .regime.downtrend { border-left: 4px solid var(--down); }
   .alertline { font-size: 13px; color: var(--muted); margin: 6px 0 10px; }
   .alertline code { background: var(--chip); padding: 1px 6px; border-radius: 6px; color: var(--text); user-select: all; }
+  .sz { font-size: 13px; margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--chip); }
+  .sz b { font-variant-numeric: tabular-nums; }
+  .sz .why { color: var(--muted); font-size: 12px; }
+  .sz.skip { color: var(--muted); }
   footer { margin-top: 30px; color: var(--muted); font-size: 12px; }
   .empty { color: var(--muted); padding: 30px; text-align: center; background: var(--card); border: 1px dashed var(--line); border-radius: 12px; }
   @media (max-width: 760px) {
@@ -188,6 +192,7 @@
         <button type="button" class="btn-sm" id="tdUseAsk" title="Set the limit a hair above the live ask so it fills now">Fill now</button></div></div>
       <div><label>Shares</label><input type="number" step="1" min="1" id="tdQty"></div>
       <div><label>…or size by max loss ($ if stop hits)</label><input type="number" step="1" id="tdRisk" placeholder="e.g. 100"></div>
+      <div class="full sz" id="tdSize">Suggested size: …</div>
       <div><label>Stop-loss price ($)</label><input type="number" step="0.01" id="tdStop"></div>
       <div><label>Take-profit target ($)</label><input type="number" step="0.01" id="tdTarget"></div>
       <div class="full"><label class="inline" style="color:var(--text)"><input type="checkbox" id="tdUseSL"> Use stop-limit (sell no lower than
@@ -314,7 +319,8 @@ function pickCard(p, i) {
         <div><span class="l">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
       </div>
     </div>
-    <div class="thesis">${esc(p.thesis)}<div class="tags">${tags}<button class="btn-trade btn-sm" data-trade="${esc(p.symbol)}" data-src="pick">Trade</button></div></div>
+    <div class="thesis">${esc(p.thesis)}<div class="tags">${tags}<button class="btn-trade btn-sm" data-trade="${esc(p.symbol)}" data-src="pick">Trade</button></div>
+      <div class="sz" data-sz="${esc(p.symbol)}"></div></div>
     <details class="more"><summary>Catalysts, risks, numbers & news</summary>
       <div class="detail">
         <div><h4>Catalysts</h4>${list(p.catalysts)}</div>
@@ -425,12 +431,14 @@ function renderTopPick(s) {
       <div><h4>Bear case</h4>${list(tp.bear_case)}</div>
       <div><h4>What would prove it wrong</h4>${esc(tp.invalidation || "–")}</div>
     </div>
+    <div class="sz" data-sz="${esc(tp.symbol)}"></div>
     ${deepFacts(tp.deep)}${foot}
   </div>`;
 }
 
 function render(s) {
   renderTopPick(s);
+  setTimeout(renderSizes, 0);
   const st = s.status || {};
   renderStatus(st, s);
   $("source").innerHTML = busy(st.ai_queued, st.ai_running, st.last_ai, "re-ranking the top 10", "2–4 min") || esc(s.picks_source === "ai"
@@ -599,7 +607,13 @@ async function loadPortfolio() {
   const alHtml = al.enabled ? `<div class="alertline rowbtn"><span>📱 Phone alerts: in the <b>ntfy</b> app, subscribe to <code>${esc(al.topic)}</code>
       ${al.email ? (al.email_error ? ` · <span class="msg-warn" title="${esc(al.email_error)}">email copies off: ${al.token ? "refused by ntfy" : "needs an ntfy account token"}</span>` : ` · email copies to ${esc(al.email)}`) : " · no email set"}${al.recent && al.recent.length ? ` · last: “${esc(al.recent[al.recent.length - 1].title)}” ${ago(al.recent[al.recent.length - 1].at)}` : ""}</span>
       <button class="btn-sm" id="testalert">Send test alert</button></div>` : "";
-  $("portfolio").innerHTML = tiles + alHtml + mgLine + pos + swHtml + pend + other + logs;
+  const zs = j.sizes && j.sizes.account;
+  const riskHtml = zs ? `<div class="alertline">🛡️ At risk if every stop hits: <b class="${zs.open_risk_pct > zs.risk_limit_pct / 100 ? "down" : ""}">${money(zs.open_risk)}</b>
+      (${(zs.open_risk_pct * 100).toFixed(1)}% of the ${zs.risk_limit_pct}% limit)${zs.pending_cost ? ` · ${money(zs.pending_cost)} set aside for pending buys` : ""}
+      · Sizing: ${j.sizes.settings.risk_pct}% risk per trade, max ${j.sizes.settings.max_position_pct}% in one stock, ${j.sizes.settings.cash_reserve_pct}% cash kept free
+      ${zs.notes && zs.notes.length ? ` · <span class="msg-warn">${esc(zs.notes.join("; "))}</span>` : ""}</div>` : "";
+  $("portfolio").innerHTML = tiles + alHtml + riskHtml + mgLine + pos + swHtml + pend + other + logs;
+  renderSizes();
   if ($("testalert")) $("testalert").onclick = async () => {
     const r = await api("api/alerts/test", {pin: needPin()});
     if (r.ok === false && r.error) { if (r.pin_required) tradePin = ""; alert(r.error); return; }
@@ -648,6 +662,28 @@ async function loadScorecard() {
   $("scorecard").innerHTML = tiles + tr + ai;
 }
 
+function sizeLine(z, best) {
+  if (!z) return "";
+  if (z.shares > 0) {
+    return `Suggested size: <b>${z.shares} share${z.shares > 1 ? "s" : ""} ≈ ${money(z.dollars)}</b> (${(z.pct_equity * 100).toFixed(0)}% of account)
+      · loses <b class="down">${money(z.risk_dollars)}</b> (${(z.risk_pct * 100).toFixed(1)}%) if the stop hits
+      <div class="why">${esc(z.steps.join(" · "))}${z.limits.length ? " · capped by " + esc(z.limits.join("; ")) : ""}</div>`;
+  }
+  return `<span class="skip">Suggested size: <b>skip</b>: ${esc(z.why_zero || "limits reached")}.</span>
+    ${best && best !== z.symbol ? ` Best fit right now: <b>${esc(best)}</b>.` : ""}
+    <div class="why">${esc((z.steps || []).join(" · "))}</div>`;
+}
+
+function renderSizes() {
+  const sz = port && port.sizes && port.sizes.by_symbol;
+  document.querySelectorAll("[data-sz]").forEach((el) => {
+    const z = sz && sz[el.dataset.sz];
+    el.innerHTML = z ? sizeLine(z, port.sizes.best_fit) : "";
+    el.hidden = !z;
+    el.classList.toggle("skip", !!(z && !z.shares));
+  });
+}
+
 function findCtx(sym) {
   const s = lastState || {};
   const tp = s.top_pick;
@@ -671,6 +707,22 @@ async function refreshQuote() {
 
 function invalidatePreview() { $("tdPlace").disabled = true; $("tdPreview").innerHTML = ""; }
 
+let sizeTimer = null, tdSuggested = null;
+function refreshSize() {
+  clearTimeout(sizeTimer);
+  sizeTimer = setTimeout(async () => {
+    const sym = $("tdSym").value.trim().toUpperCase();
+    if (!sym || !num("tdLimit") || !num("tdStop")) { $("tdSize").innerHTML = "Suggested size: enter a buy price and a stop."; return; }
+    const z = await api("api/trade/size", {symbol: sym, limit: num("tdLimit"), stop: num("tdStop")});
+    if (z.ok === false) { $("tdSize").innerHTML = `Suggested size: ${esc(z.error || "unavailable")}`; return; }
+    tdSuggested = z.shares || 0;
+    $("tdSize").innerHTML = sizeLine(z, port && port.sizes && port.sizes.best_fit) +
+      (z.shares ? ` <button type="button" class="btn-sm" id="tdUseSize">Use ${z.shares}</button>` : "");
+    if ($("tdUseSize")) $("tdUseSize").onclick = () => { $("tdQty").value = z.shares; $("tdRisk").value = ""; invalidatePreview(); };
+    if (!$("tdQty").value && z.shares) $("tdQty").value = z.shares;      // prefill once
+  }, 350);
+}
+
 function sizeFromRisk() {
   const risk = num("tdRisk"), lim = num("tdLimit"), stop = num("tdStop");
   if (risk && lim && stop && lim > stop) $("tdQty").value = Math.max(1, Math.floor(risk / (lim - stop)));
@@ -692,7 +744,10 @@ function openTrade(sym, budget) {
   $("tdPinRow").hidden = !(port && port.pin_required);
   $("tdPin").value = tradePin;
   invalidatePreview();
+  $("tdSize").innerHTML = "Suggested size: …";
   $("tradeDlg").showModal();
+  if (!budget) refreshSize();
+  if (budget) refreshSize();
   if (budget && num("tdLimit")) {
     $("tdQty").value = Math.max(0, Math.floor(budget / num("tdLimit")));
     $("tdPlan").insertAdjacentHTML("beforeend", `<div class="msg-ok">Sale done. Shares set to fit the ~${money(budget)} it freed up.</div>`);
@@ -811,8 +866,9 @@ $("neworder").onclick = () => openTrade("");
 $("tdCancel").onclick = () => $("tradeDlg").close();
 $("tdPreviewBtn").onclick = doPreview;
 $("tdPlace").onclick = doPlace;
-$("tdSym").addEventListener("change", () => { tdCtx = findCtx($("tdSym").value.trim().toUpperCase()); refreshQuote(); invalidatePreview(); });
+$("tdSym").addEventListener("change", () => { tdCtx = findCtx($("tdSym").value.trim().toUpperCase()); refreshQuote(); invalidatePreview(); refreshSize(); });
 ["tdLimit", "tdQty", "tdStop", "tdTarget", "tdSL", "tdUseSL"].forEach((id) => $(id).addEventListener("input", invalidatePreview));
+["tdLimit", "tdStop"].forEach((id) => $(id).addEventListener("input", refreshSize));
 document.querySelectorAll('input[name="tdEntry"]').forEach((r) => r.addEventListener("change", invalidatePreview));
 ["tdRisk", "tdLimit", "tdStop"].forEach((id) => $(id).addEventListener("input", () => { if (num("tdRisk")) sizeFromRisk(); }));
 $("tdUseSL").addEventListener("change", () => { $("tdSL").disabled = !$("tdUseSL").checked;
@@ -838,3 +894,4 @@ setInterval(loadPortfolio, 30000);
 </script>
 </body>
 </html>
+
