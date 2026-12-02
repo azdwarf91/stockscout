@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import pickle
+import re
 import sys
 import time
 
@@ -35,6 +36,8 @@ TOP = 10
 
 # ------------------------------------------------------------------ data
 def load_universe():
+    """Today's common stocks/REITs (Stock Scout's universe). No market-cap filter here: today's market
+    cap would leak the future, so only point-in-time price and dollar-volume filters are used."""
     def j(name, default):
         try:
             with open(os.path.join(config.DATA_DIR, name)) as fh:
@@ -42,34 +45,55 @@ def load_universe():
         except (OSError, ValueError):
             return default
     uni, prof = j("universe.json", {}), j("profiles.json", {})
-    syms = [s for s in uni if (prof.get(s) or {}).get("mcap") and prof[s]["mcap"] >= config.MIN_MARKET_CAP_M]
-    sectors = {s: (prof.get(s) or {}).get("sector") for s in syms}
+    syms = sorted(uni)
+    sectors = {s: (prof.get(s) or {}).get("sector") or "Unknown" for s in syms}
     return syms, sectors
+
+
+_FUND_WORDS = re.compile(r"\b(ETF|ETN|FUND|TRUST UNITS?|WARRANTS?|RIGHTS?|UNITS?|ACQUISITION|PREFERRED|NOTES?|"
+                         r"DEPOSITARY SHS|INDEX|BOND|PORTFOLIO|PROSHARES|ISHARES|DIREXION|SPDR)\b", re.I)
+
+
+def delisted_symbols(alpaca, active):
+    """Stocks that no longer trade (bankrupt, bought out, delisted), so the test is not limited to
+    survivors. Main exchanges only; funds, SPACs, warrants, units and preferreds are dropped by name;
+    symbols reused by a company trading today are skipped (their history would be mixed)."""
+    from .clients import _get
+    r = _get(f"{config.ALPACA_TRADING_URL}/v2/assets", params={"status": "inactive", "asset_class": "us_equity"},
+             headers=alpaca.h, limiter=alpaca.limiter, timeout=180)
+    r.raise_for_status()
+    out = []
+    for a in r.json():
+        sym, name = a.get("symbol") or "", a.get("name") or ""
+        if (a.get("exchange") in ("NYSE", "NASDAQ", "AMEX") and re.fullmatch(r"[A-Z]{1,5}", sym)
+                and sym not in active and not _FUND_WORDS.search(name)):
+            out.append(sym)
+    return sorted(set(out))
 
 
 def fetch_bars(alpaca, syms, years, progress=print):
     os.makedirs(OUT_DIR, exist_ok=True)
-    cache = os.path.join(OUT_DIR, f"bars_{years}y.pkl")
+    cache = os.path.join(OUT_DIR, f"bars_{years}y_v2.pkl")
     if os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 20 * 3600:
         with open(cache, "rb") as fh:
-            data = pickle.load(fh)
-        if set(syms) <= set(data):
-            progress(f"Using cached price history ({len(data)} symbols).")
-            return data
+            saved = pickle.load(fh)
+        if isinstance(saved, dict) and set(syms) <= set(saved.get("requested", ())):
+            progress(f"Using cached price history ({len(saved['data'])} symbols).")
+            return saved["data"]
     end = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=16)
     start = end - dt.timedelta(days=int(years * 365) + 420)
     data, allsyms = {}, sorted(set(syms) | {"SPY"})
     for i in range(0, len(allsyms), 100):
         batch = allsyms[i:i + 100]
         for s, b in alpaca.daily_bars(batch, start, end).items():
-            if len(b) >= 160:
+            if len(b) >= 140:
                 data[s] = {"d": np.array([x["t"][:10] for x in b]),
                            "c": np.array([x["c"] for x in b], float), "h": np.array([x["h"] for x in b], float),
                            "l": np.array([x["l"] for x in b], float), "v": np.array([x["v"] for x in b], float),
                            "o": np.array([x["o"] for x in b], float)}
         progress(f"Downloaded price history: {min(i + 100, len(allsyms))}/{len(allsyms)} symbols")
     with open(cache, "wb") as fh:
-        pickle.dump(data, fh)
+        pickle.dump({"requested": allsyms, "data": data}, fh)
     return data
 
 
@@ -111,6 +135,9 @@ VARIANTS = [
     ("mom_trend", "Momentum, uptrends only", lambda r: _uptrend(r["f"]), lambda r: r["f"]["mom"]),
     ("mom_trend_calm", "Momentum, uptrends only, skip very volatile (ATR > 5%)",
      lambda r: _uptrend(r["f"]) and r["f"]["atr_pct"] <= 0.05, lambda r: r["f"]["mom"]),
+    ("mom_trend_cap7", "Momentum, uptrends only, skip extreme (ATR > 7%)",
+     lambda r: _uptrend(r["f"]) and r["f"]["atr_pct"] <= 0.07, lambda r: r["f"]["mom"]),
+    ("no_penalty_trend", "Current score without penalties, uptrends only", lambda r: _uptrend(r["f"]), _no_pen),
     ("mom_risk_adj", "Momentum ÷ volatility, uptrends only", lambda r: _uptrend(r["f"]),
      lambda r: r["f"]["mom"] / max(r["f"]["atr_pct"], 0.005)),
     ("near_high", "Closest to 52-week high, uptrends only", lambda r: _uptrend(r["f"]),
@@ -143,8 +170,12 @@ def run(data, sectors, years, progress=print):
     dates = spy["d"]
     first = max(260, len(dates) - int(years * 252) - HOLD)
     rebal = list(range(first, len(dates) - HOLD, STEP))
-    syms = [s for s in data if s != "SPY" and s in sectors]
+    syms = [s for s in data if s != "SPY"]
     idx = {s: {d: k for k, d in enumerate(data[s]["d"])} for s in syms}
+    # a stock whose prices stop well before today has stopped trading: count it at its last price
+    # instead of dropping it (dropping it is exactly the survivorship bias)
+    cutoff = dates[-6]
+    ended = {s for s in syms if data[s]["d"][-1] < cutoff}
     periods = []
     t0 = time.time()
     for n, ri in enumerate(rebal):
@@ -154,7 +185,8 @@ def run(data, sectors, years, progress=print):
         rows = []
         for s in syms:
             k = idx[s].get(day)
-            if k is None or k < 130 or k + HOLD >= len(data[s]["c"]):
+            n_b = len(data[s]["c"])
+            if k is None or k < 130 or k >= n_b - 1 or (k + HOLD >= n_b and s not in ended):
                 continue
             b = data[s]
             h = {"c": b["c"][:k + 1], "h": b["h"][:k + 1], "l": b["l"][:k + 1], "v": b["v"][:k + 1]}
@@ -164,8 +196,9 @@ def run(data, sectors, years, progress=print):
                 continue
             if not f or f["price"] < config.MIN_PRICE or f["adv20"] < config.MIN_DOLLAR_VOLUME:
                 continue
-            fwd = b["c"][k + HOLD] / b["c"][k] - 1
-            rows.append({"symbol": s, "sector": sectors.get(s), "f": f, "k": k, "fwd": fwd})
+            fwd = b["c"][min(k + HOLD, n_b - 1)] / b["c"][k] - 1
+            rows.append({"symbol": s, "sector": sectors.get(s) or s, "f": f, "k": k, "fwd": fwd,
+                         "ended": s in ended})
         if len(rows) < 50:
             continue
         scoring.score(rows, frozenset())
@@ -193,6 +226,7 @@ def run(data, sectors, years, progress=print):
                         ex.setdefault(ek, []).append(
                             {"r": res[0], "ret": res[0] * (r["f"]["price"] - pl["stop"]) / r["f"]["price"]})
             variants[key] = {"ret": float(np.mean([r["fwd"] for r in picks])),
+                             "ended": sum(1 for r in picks if r["ended"]),
                              "atr": float(np.mean([r["f"]["atr_pct"] for r in picks])),
                              "exits": {ek: {"r": float(np.mean([t["r"] for t in v])),
                                             "ret": float(np.mean([t["ret"] for t in v])),
@@ -200,7 +234,7 @@ def run(data, sectors, years, progress=print):
                                        for ek, v in ex.items()}}
         spy_fwd = spy["c"][ri + HOLD] / spy["c"][ri] - 1
         periods.append({
-            "date": day, "n_eligible": len(rows),
+            "date": day, "n_eligible": len(rows), "n_ended": sum(1 for r in rows if r["ended"]),
             "top10": float(np.mean([r["fwd"] for r in top])),
             "rank11_50": float(np.mean([r["fwd"] for r in rows[10:50]])),
             "rank51_200": float(np.mean([r["fwd"] for r in rows[50:200]])) if len(rows) > 60 else None,
@@ -211,6 +245,8 @@ def run(data, sectors, years, progress=print):
             "plan_trades": plans, "top_symbols": [r["symbol"] for r in top], "variants": variants})
         if n % 10 == 0:
             progress(f"Simulated {n + 1}/{len(rebal)} weeks ({time.time() - t0:.0f}s)")
+    if periods:
+        periods[0]["delisted_total"] = len(ended)
     return periods
 
 
@@ -254,6 +290,8 @@ def summarize(periods, years):
         "variants": variants, "best": pick_best(variants),
         "years": years, "weeks": len(P), "from": P[0]["date"], "to": P[-1]["date"],
         "avg_eligible": int(np.mean([p["n_eligible"] for p in P])),
+        "delisted_total": P[0].get("delisted_total", 0),
+        "delisted_avg_eligible": int(np.mean([p.get("n_ended", 0) for p in P])),
         "avg_month": {k: avg(k) for k in ("top10", "rank11_50", "rank51_200", "bottom_half", "universe",
                                           "momentum_only", "spy")},
         "beat_spy_pct": beat,
@@ -288,12 +326,14 @@ def summarize_variants(P):
                              "ret": sum(v["ret"] * v["n"] for v in vals) / n,
                              "win": sum(v["win"] * v["n"] for v in vals) / n, "n": n}
         held = [p["variants"][key] for p in P if (p.get("variants") or {}).get(key)]
+        n_picks = sum(10 for _ in held) or 1
         out.append({"key": key, "label": label, "avg": float(np.mean(rets)),
                     "vs_spy": float(np.mean(excess)),
                     "beat": sum(1 for x in excess if x > 0) / len(P),
                     "half1": float(np.mean(excess[:half])), "half2": float(np.mean(excess[half:])),
                     "compound": comp, "maxdd": dd, "cash_weeks": len(P) - len(held),
-                    "atr": float(np.mean([v["atr"] for v in held])) if held else None, "exits": exits})
+                    "atr": float(np.mean([v["atr"] for v in held])) if held else None, "exits": exits,
+                    "ended_pct": sum(v.get("ended", 0) for v in held) / n_picks})
     return out
 
 
@@ -352,7 +392,7 @@ def variants_html(s):
         f"<tr{hl if best and v['key'] == best['key'] else ''}><td>{html.escape(v['label'])}</td>"
         f"<td>{pct(v['avg'])}</td><td>{pct(v['vs_spy'])}</td><td>{v['beat'] * 100:.0f}%</td>"
         f"<td>{pct(v['half1'])} / {pct(v['half2'])}</td><td>{pct(v['compound'], 0)}</td><td>{pct(v['maxdd'], 0)}</td>"
-        f"<td>{vol(v['atr'])}</td></tr>" for v in V)
+        f"<td>{vol(v['atr'])}</td><td>{v.get('ended_pct', 0) * 100:.1f}%</td></tr>" for v in V)
     erows = ""
     for v in V:
         cells = "".join(
@@ -366,9 +406,9 @@ def variants_html(s):
 average monthly gain above the S&amp;P 500. The two halves check it was not luck in one stretch. Weeks where fewer than
 5 stocks qualify count as cash (0%). “Volatility” is the picks' typical daily range: higher means bumpier.</p>
 <table><tr><th>Version</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>vs S&amp;P: 1st / 2nd half</th>
-<th>Growth of $1</th><th>Worst drop</th><th>Volatility</th></tr>{rows}
+<th>Growth of $1</th><th>Worst drop</th><th>Volatility</th><th>Picks that later stopped trading</th></tr>{rows}
 <tr><td>S&amp;P 500 (SPY)</td><td>{pct(s['avg_month']['spy'])}</td><td>–</td><td>–</td><td>–</td>
-<td>{pct(s['compound']['spy'], 0)}</td><td>{pct(s['compound']['spy_maxdd'], 0)}</td><td>–</td></tr></table>
+<td>{pct(s['compound']['spy'], 0)}</td><td>{pct(s['compound']['spy_maxdd'], 0)}</td><td>–</td><td>–</td></tr></table>
 <h2>Which exits work best?</h2>
 <p class="m">Each version's picks traded with different stop/target rules, held at most a month. Each cell shows the
 average result in R (what matters with 2%-risk sizing), the average % gain per trade, and the win rate.</p>
@@ -417,8 +457,12 @@ each pick held {HOLD} trading days (about a month) · generated {dt.datetime.now
 win rate {'–' if p['win_rate'] is None else f"{p['win_rate'] * 100:.0f}%"} · stopped out {p['stops']} · hit target {p['targets']} · closed after a month {p['timeouts']}</p>
 <h2>By market condition (the market check)</h2><table><tr><th>Market</th><th>Weeks</th><th>Top 10</th><th>S&amp;P 500</th><th>Top 10 won</th><th>Plan avg</th></tr>{reg}</table>
 <h2>Limits of this test</h2><ul class="m">
-<li>Only stocks that still trade today are included (companies that went bust or were bought out are missing). This flatters the results.</li>
-<li>Today's market cap and industry are used for the filters.</li><li>No earnings-date penalty (no earnings history), and no AI stage: this tests the math screen only.</li>
+<li>Includes {s.get('delisted_total', 0)} stocks that have since stopped trading (bankrupt, bought out or delisted; about
+{s.get('delisted_avg_eligible', 0)} of them eligible in a typical week), counted at their last trading price. Some
+bankrupt stocks keep falling after leaving the exchange, so those losses may be a little understated.</li>
+<li>Eligibility uses only what was known that day (price at least ${config.MIN_PRICE:g} and at least
+${config.MIN_DOLLAR_VOLUME / 1e6:g}M traded per day); the live site's $1B market-cap minimum can't be applied historically.
+Industry is today's (none for stocks that stopped trading).</li><li>No earnings-date penalty (no earnings history), and no AI stage: this tests the math screen only.</li>
 <li>No trading costs or slippage; fills at the close (stops at the open if the price gaps through them).</li></ul>
 </body></html>"""
 
@@ -426,6 +470,7 @@ win rate {'–' if p['win_rate'] is None else f"{p['win_rate'] * 100:.0f}%"} · 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Backtest the Stock Scout screen")
     ap.add_argument("--years", type=float, default=3)
+    ap.add_argument("--survivors-only", action="store_true", help="skip stocks that no longer trade")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)
     from .clients import Alpaca
@@ -434,7 +479,11 @@ def main(argv=None):
         print("No universe yet: let Stock Scout finish its first full load, then run this again.")
         return 1
     print(f"Backtesting {len(syms)} stocks over {args.years:g} years. First run downloads history (a few minutes)...")
-    data = fetch_bars(Alpaca(), syms, args.years)
+    alpaca = Alpaca()
+    gone = [] if args.survivors_only else delisted_symbols(alpaca, set(syms))
+    print(f"Adding {len(gone)} stocks that no longer trade (to avoid testing survivors only).")
+    data = fetch_bars(alpaca, syms + gone, args.years)
+    print(f"Price history found for {sum(1 for s in gone if s in data)} of them.")
     periods = run(data, sectors, args.years)
     s = summarize(periods, args.years)
     os.makedirs(OUT_DIR, exist_ok=True)
