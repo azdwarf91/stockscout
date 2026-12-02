@@ -770,7 +770,8 @@ function renderBuyPlan(bp) {
   const src = (bp.review_sources || []).map((c) => `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc((c.title || c.url).slice(0, 50))}</a>`).join(" · ");
   $("buyplan").innerHTML = `<div class="swaps" style="margin-top:0">${head}${rows}${sk}
     ${src ? `<div class="note" style="margin-top:6px">Review sources: ${src}</div>` : ""}
-    <div class="note" style="margin-top:6px">Ranked by the screen and Claude's top 10; one stock per industry; each sized with your rules after the ones above it.
+    <div class="note" style="margin-top:6px">${bp.mode === "fill" ? "In rank order, each stock gets up to the per-stock risk limit until the total risk budget or cash is used; one stock per industry."
+      : "Ranked by the screen and Claude's top 10; one stock per industry; each sized with your rules after the ones above it."}
     Claude reviews the plan each market morning (7:30am PT): BUY NOW, WAIT (shown) or SKIP (moved to Skipped). Suggestions only. Place each buy with its Trade button.</div></div>`;
 }
 
