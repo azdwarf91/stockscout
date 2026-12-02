@@ -228,6 +228,16 @@ your searches return; never invent facts. Plain English, specific numbers.
 You may adjust a stock's plan (stop < entry_low <= entry_high < target, near the current price); \
 leave the numbers null to keep the given plan.
 
+For "wait" stocks where the issue is PRICE (extended, want a pullback), give wait_limit: the price \
+you would happily buy at (below the current price, above the stop, usually near the 20-day average \
+or the bottom of the buy zone) and wait_days (1-5 trading days the idea stays valid). The investor \
+can leave a limit order there. If the wait is about an event or confirmation rather than price, \
+leave wait_limit null.
+
+"waiting_orders" lists pullback limit orders the investor already placed from earlier reviews. For \
+each, decide "keep" or "cancel" (cancel if the story has changed: bad news, earnings now too close, \
+trend broken, or the setup is no longer attractive).
+
 End your reply with ONLY this JSON object (no text after it):
 {"summary": "1-2 sentences on the plan overall and the market",
  "stocks": [{"symbol": "...", "decision": "buy_now" | "wait" | "skip",
@@ -235,12 +245,40 @@ End your reply with ONLY this JSON object (no text after it):
    "bull_case": ["..."], "bear_case": ["..."],
    "invalidation": "what would prove it wrong",
    "wait_for": "only for wait: the condition or price",
+   "wait_limit": null, "wait_days": null,
    "entry_low": null, "entry_high": null, "stop": null, "target": null,
    "horizon": "e.g. 3-8 weeks", "conviction": 1-5,
-   "web_findings": "1-2 sentences on what the searches showed (or empty)"}]}"""
+   "web_findings": "1-2 sentences on what the searches showed (or empty)"}],
+ "waiting_orders": [{"symbol": "...", "action": "keep" | "cancel", "reason": "one sentence"}]}"""
 
 
-def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None):
+def _business_days_ahead(start, n):
+    d = start
+    while n > 0:
+        d += dt.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def wait_expiry_date(days, earnings=None, today=None):
+    """Last valid day for a pullback order: N trading days out, but never on/after earnings."""
+    today = today or dt.date.today()
+    end = _business_days_ahead(today, max(1, min(5, int(days or 3))))
+    if earnings:
+        try:
+            ed = dt.date.fromisoformat(earnings[:10])
+            if ed > today:
+                before = ed - dt.timedelta(days=1)
+                while before.weekday() >= 5:
+                    before -= dt.timedelta(days=1)
+                end = min(end, before)
+        except ValueError:
+            pass
+    return end
+
+
+def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None, waiting=None):
     """items: Buy plan rows (symbol, shares, dollars, risk, entry, stop, target...)."""
     runner = runner or clients.claude
     cands = []
@@ -252,7 +290,8 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
                      "target": it.get("target")}
         cands.append(c)
     payload = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
-               "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands}
+               "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands,
+               "waiting_orders": waiting or []}
     tools = None
     if config.TOP_PICK_WEB_SEARCH:
         tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": config.WEB_SEARCH_MAX_USES}]
@@ -288,14 +327,32 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
             d.pop(k, None)
         for a in d.get("articles") or []:
             a.pop("text", None)
+        wl, wd, wexp = None, None, None
+        if dec == "wait" and s.get("wait_limit"):
+            try:
+                wl = round(float(s["wait_limit"]), 2)
+                price = float((picks_by_sym.get(sym) or {}).get("price") or it.get("entry"))
+                if not (plan["stop"] < wl < price and wl > 0.85 * price):
+                    wl = None                      # outside sane bounds: no pullback order
+            except (TypeError, ValueError):
+                wl = None
+            if wl:
+                wd = max(1, min(5, int(s.get("wait_days") or 3))) if str(s.get("wait_days") or "3").isdigit() else 3
+                wexp = wait_expiry_date(wd, (picks_by_sym.get(sym) or {}).get("earnings")).isoformat()
+                if wexp <= dt.date.today().isoformat():
+                    wl, wd, wexp = None, None, None   # earnings too close: no time to wait
         stocks.append({"symbol": sym, "decision": dec, "headline": s.get("headline", ""),
+                       "wait_limit": wl, "wait_days": wd, "wait_until": wexp,
                        "why_now": s.get("why_now", ""), "bull_case": s.get("bull_case") or [],
                        "bear_case": s.get("bear_case") or [], "invalidation": s.get("invalidation", ""),
                        "wait_for": s.get("wait_for", ""), "horizon": s.get("horizon", ""), "conviction": conv,
                        "web_findings": s.get("web_findings", ""), "plan": plan, "plan_source": src, "deep": d,
                        "name": (picks_by_sym.get(sym) or {}).get("name"), "sector": (picks_by_sym.get(sym) or {}).get("sector"),
                        "price_at_review": (picks_by_sym.get(sym) or {}).get("price")})
-    if not stocks:
+    wsyms = {w["symbol"] for w in (waiting or [])}
+    wdec = [{"symbol": str(w.get("symbol", "")).upper(), "action": "cancel" if w.get("action") == "cancel" else "keep",
+             "reason": w.get("reason", "")} for w in data.get("waiting_orders", []) if str(w.get("symbol", "")).upper() in wsyms]
+    if not stocks and not wdec and items:
         raise ValueError("plan review returned no usable stocks")
-    return {"summary": data.get("summary", ""), "stocks": stocks, "sources": meta.get("citations", [])[:10],
+    return {"summary": data.get("summary", ""), "stocks": stocks, "waiting_decisions": wdec, "sources": meta.get("citations", [])[:10],
             "searches": meta.get("queries", []), "usage": usage, "model": config.TOP_PICK_MODEL}
