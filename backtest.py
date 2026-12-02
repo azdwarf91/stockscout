@@ -1,0 +1,305 @@
+"""Backtest of the stock screen (the math stage, before any AI).
+
+Every week for the last N years it ranks the stocks exactly the way the live screen does, using
+only data available on that day, takes the top 10 (max 3 per industry) and measures what happened
+over the next month. Compares against SPY, the average eligible stock and other rank buckets, and
+also simulates the actual trade plan (buy zone / ATR stop / 2:1 target).
+
+Run on the server:   docker compose exec app python -m app.backtest
+Report:              https://<your site>/backtest
+
+Known limits, stated in the report: only stocks that still trade today (survivorship bias, which
+flatters results), today's market cap and industry are used for the filters, no earnings-date
+penalty (no earnings history), no AI stage, no trading costs."""
+import argparse
+import datetime as dt
+import html
+import json
+import logging
+import math
+import os
+import pickle
+import sys
+import time
+
+import numpy as np
+
+from . import config, scoring
+
+log = logging.getLogger("backtest")
+OUT_DIR = os.path.join(config.DATA_DIR, "backtest")
+HOLD = 21          # trading days held (about a month)
+STEP = 5           # rebalance every 5 trading days (weekly)
+TOP = 10
+
+
+# ------------------------------------------------------------------ data
+def load_universe():
+    def j(name, default):
+        try:
+            with open(os.path.join(config.DATA_DIR, name)) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return default
+    uni, prof = j("universe.json", {}), j("profiles.json", {})
+    syms = [s for s in uni if (prof.get(s) or {}).get("mcap") and prof[s]["mcap"] >= config.MIN_MARKET_CAP_M]
+    sectors = {s: (prof.get(s) or {}).get("sector") for s in syms}
+    return syms, sectors
+
+
+def fetch_bars(alpaca, syms, years, progress=print):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    cache = os.path.join(OUT_DIR, f"bars_{years}y.pkl")
+    if os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 20 * 3600:
+        with open(cache, "rb") as fh:
+            data = pickle.load(fh)
+        if set(syms) <= set(data):
+            progress(f"Using cached price history ({len(data)} symbols).")
+            return data
+    end = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=16)
+    start = end - dt.timedelta(days=int(years * 365) + 420)
+    data, allsyms = {}, sorted(set(syms) | {"SPY"})
+    for i in range(0, len(allsyms), 100):
+        batch = allsyms[i:i + 100]
+        for s, b in alpaca.daily_bars(batch, start, end).items():
+            if len(b) >= 160:
+                data[s] = {"d": np.array([x["t"][:10] for x in b]),
+                           "c": np.array([x["c"] for x in b], float), "h": np.array([x["h"] for x in b], float),
+                           "l": np.array([x["l"] for x in b], float), "v": np.array([x["v"] for x in b], float),
+                           "o": np.array([x["o"] for x in b], float)}
+        progress(f"Downloaded price history: {min(i + 100, len(allsyms))}/{len(allsyms)} symbols")
+    with open(cache, "wb") as fh:
+        pickle.dump(data, fh)
+    return data
+
+
+# ------------------------------------------------------------------ simulation
+def simulate_plan(bars, i, plan):
+    """Buy at the close of day i (inside the buy zone by construction), then walk forward up to HOLD
+    days: stop or target, whichever is touched first (a day touching both counts as the stop);
+    otherwise sell at the close of the last day. Returns the result in R."""
+    entry, stop, target = bars["c"][i], plan["stop"], plan["target"]
+    risk = entry - stop
+    if risk <= 0:
+        return None
+    last = min(i + HOLD, len(bars["c"]) - 1)
+    for k in range(i + 1, last + 1):
+        o, h, lo = bars["o"][k], bars["h"][k], bars["l"][k]
+        if lo <= stop:
+            exit_px = min(o, stop)          # a gap down fills at the open, below the stop
+            return (exit_px - entry) / risk, "stop"
+        if h >= target:
+            exit_px = max(o, target)        # a gap up fills at the open, above the target
+            return (exit_px - entry) / risk, "target"
+    return (bars["c"][last] - entry) / risk, "time"
+
+
+def run(data, sectors, years, progress=print):
+    spy = data["SPY"]
+    dates = spy["d"]
+    first = max(260, len(dates) - int(years * 252) - HOLD)
+    rebal = list(range(first, len(dates) - HOLD, STEP))
+    syms = [s for s in data if s != "SPY" and s in sectors]
+    idx = {s: {d: k for k, d in enumerate(data[s]["d"])} for s in syms}
+    periods = []
+    t0 = time.time()
+    for n, ri in enumerate(rebal):
+        day = dates[ri]
+        spy_hist = {k: spy[k][:ri + 1] for k in ("c", "h", "l", "v")}
+        spy_f = scoring.features(spy_hist, None, 1.0)
+        rows = []
+        for s in syms:
+            k = idx[s].get(day)
+            if k is None or k < 130 or k + HOLD >= len(data[s]["c"]):
+                continue
+            b = data[s]
+            h = {"c": b["c"][:k + 1], "h": b["h"][:k + 1], "l": b["l"][:k + 1], "v": b["v"][:k + 1]}
+            try:
+                f = scoring.features(h, None, 1.0, spy_f)
+            except Exception:
+                continue
+            if not f or f["price"] < config.MIN_PRICE or f["adv20"] < config.MIN_DOLLAR_VOLUME:
+                continue
+            fwd = b["c"][k + HOLD] / b["c"][k] - 1
+            rows.append({"symbol": s, "sector": sectors.get(s), "f": f, "k": k, "fwd": fwd})
+        if len(rows) < 50:
+            continue
+        scoring.score(rows, frozenset())
+        top = scoring.pick_with_sector_cap(rows, TOP)
+        plans = []
+        for r in top:
+            pl = scoring.levels(r["f"])
+            res = simulate_plan(data[r["symbol"]], r["k"], pl)
+            if res:
+                plans.append({"r": res[0], "how": res[1]})
+        by_mom = sorted(rows, key=lambda r: r["f"]["mom"] or -9, reverse=True)[:TOP]
+        spy_fwd = spy["c"][ri + HOLD] / spy["c"][ri] - 1
+        periods.append({
+            "date": day, "n_eligible": len(rows),
+            "top10": float(np.mean([r["fwd"] for r in top])),
+            "rank11_50": float(np.mean([r["fwd"] for r in rows[10:50]])),
+            "rank51_200": float(np.mean([r["fwd"] for r in rows[50:200]])) if len(rows) > 60 else None,
+            "bottom_half": float(np.mean([r["fwd"] for r in rows[len(rows) // 2:]])),
+            "universe": float(np.mean([r["fwd"] for r in rows])),
+            "momentum_only": float(np.mean([r["fwd"] for r in by_mom])),
+            "spy": float(spy_fwd), "regime": (scoring.regime(spy_f) or {}).get("level"),
+            "plan_trades": plans, "top_symbols": [r["symbol"] for r in top]})
+        if n % 10 == 0:
+            progress(f"Simulated {n + 1}/{len(rebal)} weeks ({time.time() - t0:.0f}s)")
+    return periods
+
+
+# ------------------------------------------------------------------ summary
+def _compound(rets):
+    v, peak, dd = 1.0, 1.0, 0.0
+    for r in rets:
+        v *= 1 + r
+        peak = max(peak, v)
+        dd = min(dd, v / peak - 1)
+    return v - 1, dd
+
+
+def summarize(periods, years):
+    if not periods:
+        return {"error": "not enough history to test"}
+    P = periods
+
+    def avg(key):
+        vals = [p[key] for p in P if p[key] is not None]
+        return float(np.mean(vals)) if vals else None
+    beat = sum(1 for p in P if p["top10"] > p["spy"]) / len(P)
+    # non-overlapping months (every 4th weekly period) for compounding
+    monthly = P[::4]
+    top_c, top_dd = _compound([p["top10"] for p in monthly])
+    spy_c, spy_dd = _compound([p["spy"] for p in monthly])
+    uni_c, _ = _compound([p["universe"] for p in monthly])
+    trades = [t for p in P for t in p["plan_trades"]]
+    rs = [t["r"] for t in trades]
+    regimes = {}
+    for lvl in ("uptrend", "caution", "downtrend"):
+        sub = [p for p in P if p["regime"] == lvl]
+        if sub:
+            regimes[lvl] = {"weeks": len(sub), "top10": float(np.mean([p["top10"] for p in sub])),
+                            "spy": float(np.mean([p["spy"] for p in sub])),
+                            "beat": sum(1 for p in sub if p["top10"] > p["spy"]) / len(sub),
+                            "plan_avg_r": float(np.mean([t["r"] for p in sub for t in p["plan_trades"]]))
+                            if any(p["plan_trades"] for p in sub) else None}
+    return {
+        "years": years, "weeks": len(P), "from": P[0]["date"], "to": P[-1]["date"],
+        "avg_eligible": int(np.mean([p["n_eligible"] for p in P])),
+        "avg_month": {k: avg(k) for k in ("top10", "rank11_50", "rank51_200", "bottom_half", "universe",
+                                          "momentum_only", "spy")},
+        "beat_spy_pct": beat,
+        "compound": {"top10": top_c, "spy": spy_c, "universe": uni_c, "top10_maxdd": top_dd, "spy_maxdd": spy_dd},
+        "plan": {"trades": len(trades), "avg_r": float(np.mean(rs)) if rs else None,
+                 "win_rate": sum(1 for r in rs if r > 0) / len(rs) if rs else None,
+                 "stops": sum(1 for t in trades if t["how"] == "stop"),
+                 "targets": sum(1 for t in trades if t["how"] == "target"),
+                 "timeouts": sum(1 for t in trades if t["how"] == "time")},
+        "regimes": regimes,
+        "verdict": verdict(avg("top10"), avg("spy"), avg("universe"), beat, float(np.mean(rs)) if rs else None,
+                           avg("rank11_50"), avg("bottom_half"))}
+
+
+def verdict(top, spy, uni, beat, plan_r, mid, bottom):
+    lines = []
+    edge = (top or 0) - (spy or 0)
+    if edge > 0.005 and beat > 0.55:
+        lines.append(f"The screen's top 10 beat the S&P 500 by {edge * 100:.1f} percentage points a month on average "
+                     f"and won in {beat * 100:.0f}% of weeks: evidence the screen adds value.")
+    elif edge > 0:
+        lines.append(f"The top 10 beat the S&P 500 by a small margin ({edge * 100:.1f} pts a month, {beat * 100:.0f}% of "
+                     f"weeks): weak evidence; could be luck or the survivorship bias.")
+    else:
+        lines.append(f"The top 10 did NOT beat the S&P 500 ({edge * 100:+.1f} pts a month): the screen's ranking is not "
+                     f"showing an edge in this period. Worth changing before trusting it with real money.")
+    if top is not None and mid is not None and bottom is not None:
+        if top > mid > bottom:
+            lines.append("Higher-ranked stocks did better than lower-ranked ones (top 10 > ranks 11-50 > bottom half): "
+                         "the score is ranking in the right direction.")
+        else:
+            lines.append("The ranking is not consistently ordered (top 10 vs ranks 11-50 vs bottom half), which suggests "
+                         "the score's weights could be improved.")
+    if plan_r is not None:
+        lines.append(f"Trading the plan (buy, ATR stop, 2:1 target, up to a month) averaged {plan_r:+.2f}R per trade "
+                     + ("which is profitable before costs." if plan_r > 0.05 else "which is roughly break-even or worse."))
+    return lines
+
+
+# ------------------------------------------------------------------ report
+def pct(x, d=1):
+    return "–" if x is None else f"{x * 100:+.{d}f}%"
+
+
+def report_html(s):
+    if "error" in s:
+        return f"<p>{html.escape(s['error'])}</p>"
+    a, c, p = s["avg_month"], s["compound"], s["plan"]
+    rows = "".join(f"<tr><td>{html.escape(k)}</td><td>{pct(v)}</td></tr>" for k, v in [
+        ("Screen top 10 (what the system picks from)", a["top10"]), ("Ranks 11–50", a["rank11_50"]),
+        ("Ranks 51–200", a["rank51_200"]), ("Bottom half of eligible stocks", a["bottom_half"]),
+        ("Average eligible stock", a["universe"]), ("Momentum only top 10 (simpler alternative)", a["momentum_only"]),
+        ("S&P 500 (SPY)", a["spy"])])
+    def rfmt(x):
+        return "–" if x is None else f"{x:+.2f}R"
+    reg = "".join(f"<tr><td>{k}</td><td>{v['weeks']}</td><td>{pct(v['top10'])}</td><td>{pct(v['spy'])}</td>"
+                  f"<td>{v['beat'] * 100:.0f}%</td><td>{rfmt(v['plan_avg_r'])}</td></tr>"
+                  for k, v in s["regimes"].items())
+    ver = "".join(f"<li>{html.escape(x)}</li>" for x in s["verdict"])
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Scout backtest</title><style>
+body{{font:15px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#16181d}}
+table{{border-collapse:collapse;width:100%;margin:8px 0 18px}}td,th{{border-bottom:1px solid #e3e6eb;padding:7px 10px;text-align:right}}
+td:first-child,th:first-child{{text-align:left}}th{{background:#eef1f6;font-size:13px}}.box{{background:#f6f7f9;border-radius:10px;padding:12px 16px}}
+.m{{color:#646a76;font-size:13px}}</style></head><body>
+<h1>Stock Scout: screen backtest</h1>
+<p class="m">{s['weeks']} weekly picks from {s['from']} to {s['to']} · about {s['avg_eligible']} eligible stocks each week ·
+each pick held {HOLD} trading days (about a month) · generated {dt.datetime.now().strftime('%b %d, %Y %I:%M %p')}</p>
+<div class="box"><b>Verdict</b><ul>{ver}</ul></div>
+<h2>Average one-month return</h2><table><tr><th>Group</th><th>Avg per month</th></tr>{rows}</table>
+<p>Top 10 beat the S&amp;P 500 in <b>{s['beat_spy_pct'] * 100:.0f}%</b> of weeks.</p>
+<h2>Growth of $1 (non-overlapping months)</h2><table><tr><th></th><th>Total</th><th>Worst drop</th></tr>
+<tr><td>Screen top 10</td><td>{pct(c['top10'])}</td><td>{pct(c['top10_maxdd'])}</td></tr>
+<tr><td>S&amp;P 500</td><td>{pct(c['spy'])}</td><td>{pct(c['spy_maxdd'])}</td></tr>
+<tr><td>Average eligible stock</td><td>{pct(c['universe'])}</td><td>–</td></tr></table>
+<h2>Trading the plan (buy zone, ATR stop, 2:1 target)</h2>
+<p>{p['trades']} simulated trades · average <b>{'–' if p['avg_r'] is None else f"{p['avg_r']:+.2f}R"}</b> per trade ·
+win rate {'–' if p['win_rate'] is None else f"{p['win_rate'] * 100:.0f}%"} · stopped out {p['stops']} · hit target {p['targets']} · closed after a month {p['timeouts']}</p>
+<h2>By market condition (the market check)</h2><table><tr><th>Market</th><th>Weeks</th><th>Top 10</th><th>S&amp;P 500</th><th>Top 10 won</th><th>Plan avg</th></tr>{reg}</table>
+<h2>Limits of this test</h2><ul class="m">
+<li>Only stocks that still trade today are included (companies that went bust or were bought out are missing). This flatters the results.</li>
+<li>Today's market cap and industry are used for the filters.</li><li>No earnings-date penalty (no earnings history), and no AI stage: this tests the math screen only.</li>
+<li>No trading costs or slippage; fills at the close (stops at the open if the price gaps through them).</li></ul>
+</body></html>"""
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Backtest the Stock Scout screen")
+    ap.add_argument("--years", type=float, default=3)
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING)
+    from .clients import Alpaca
+    syms, sectors = load_universe()
+    if not syms:
+        print("No universe yet: let Stock Scout finish its first full load, then run this again.")
+        return 1
+    print(f"Backtesting {len(syms)} stocks over {args.years:g} years. First run downloads history (a few minutes)...")
+    data = fetch_bars(Alpaca(), syms, args.years)
+    periods = run(data, sectors, args.years)
+    s = summarize(periods, args.years)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(os.path.join(OUT_DIR, "summary.json"), "w") as fh:
+        json.dump(s, fh, indent=1, default=str)
+    with open(os.path.join(OUT_DIR, "report.html"), "w") as fh:
+        fh.write(report_html(s))
+    print("\n".join(["", "RESULTS"] + s.get("verdict", [s.get("error", "")])))
+    if "avg_month" in s:
+        a = s["avg_month"]
+        print(f"Avg month: top 10 {pct(a['top10'])} | S&P 500 {pct(a['spy'])} | avg stock {pct(a['universe'])}"
+              f" | beat S&P in {s['beat_spy_pct'] * 100:.0f}% of weeks")
+    print("Full report: https://" + (config.SITE_DOMAIN or "<your site>") + "/backtest")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
