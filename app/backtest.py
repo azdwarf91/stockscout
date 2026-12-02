@@ -75,8 +75,11 @@ def fetch_bars(alpaca, syms, years, progress=print):
     os.makedirs(OUT_DIR, exist_ok=True)
     cache = os.path.join(OUT_DIR, f"bars_{years}y_v3.pkl")
     if os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 20 * 3600:
-        with open(cache, "rb") as fh:
-            saved = pickle.load(fh)
+        try:
+            with open(cache, "rb") as fh:
+                saved = pickle.load(fh)
+        except Exception:
+            saved = None                      # half-written by an interrupted run: download again
         if isinstance(saved, dict) and set(syms) <= set(saved.get("requested", ())):
             progress(f"Using cached price history ({len(saved['data'])} symbols).")
             return saved["data"]
@@ -102,8 +105,9 @@ def fetch_bars(alpaca, syms, years, progress=print):
                        "c": c, "v": v, "h": np.array([x["h"] for x in b], float),
                        "l": np.array([x["l"] for x in b], float), "o": np.array([x["o"] for x in b], float)}
         progress(f"Downloaded price history: {min(i + 100, len(allsyms))}/{len(allsyms)} symbols")
-    with open(cache, "wb") as fh:
+    with open(cache + ".tmp", "wb") as fh:
         pickle.dump({"requested": allsyms, "data": data}, fh)
+    os.replace(cache + ".tmp", cache)         # never leave a half-written cache behind
     return data
 
 

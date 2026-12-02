@@ -99,3 +99,6 @@ MIN_POSITION_PCT = _f("MIN_POSITION_PCT", 5)          # buy plan skips positions
 # Buy plan: fill the total risk budget (each stock up to RISK_PER_TRADE_PCT) instead of shrinking
 # every position by conviction/market. false = the cautious, shrunk sizes.
 FILL_RISK_BUDGET = _s("FILL_RISK_BUDGET", "true").lower() in ("1", "true", "yes")
+# No new buy suggestions while the S&P 500 is in a downtrend (6-year backtest: buys made in
+# downtrend weeks averaged -0.24R, the worst result of any market condition)
+PAUSE_BUYS_IN_DOWNTREND = _s("PAUSE_BUYS_IN_DOWNTREND", "true").lower() in ("1", "true", "yes")

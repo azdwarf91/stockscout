@@ -310,11 +310,28 @@ class Engine:
             source = "quant"
 
         self.meta["last_scan"] = iso(now_utc())
+        new_rg = scoring.regime(spy)
+        self._regime_alert((self.state.get("regime") or {}).get("level"), (new_rg or {}).get("level"))
         self._publish(quant=quant, picks=picks, picks_source=source,
-                      spy=self._spy_out(spy), universe_count=len(rows), regime=scoring.regime(spy))
+                      spy=self._spy_out(spy), universe_count=len(rows), regime=new_rg)
         self._status(last_scan=self.meta["last_scan"], snapshot_feed=self.alpaca.snapshot_feed)
         log.info("scan done: %d scored, top: %s", len(rows),
                  ", ".join(r["symbol"] for r in self.shortlist[:10]))
+
+    def _regime_alert(self, old, new):
+        """One alert when buying pauses (market enters a downtrend) or resumes."""
+        if not (config.PAUSE_BUYS_IN_DOWNTREND and old and new and old != new):
+            return
+        if new == "downtrend":
+            alerts.send("Market downtrend: new buys paused",
+                        "The S&P 500 has moved into a downtrend (below its 200-day average, with the 50-day under "
+                        "the 200-day). Stock Scout will not suggest new buys until it recovers. Your positions keep "
+                        "their stops. Any pullback orders still waiting could fill: consider canceling them.",
+                        tags=["warning"], email=True)
+        elif old == "downtrend":
+            alerts.send("Market recovering: buy suggestions resume",
+                        f"The S&P 500 is out of its downtrend (now: {new}). The Buy plan is back on.",
+                        tags=["chart_with_upwards_trend"], email=True)
 
     def _row_out(self, r):
         f = r["f"]
@@ -488,7 +505,8 @@ class Engine:
             r = next((x for x in ((self.state.get("plan_review") or {}).get("stocks") or []) if x["symbol"] == w["symbol"]), {})
             w["original_reason"] = r.get("wait_for") or r.get("headline")
         if not items and not waiting:
-            reason = ("no room for new positions: cash or the risk limit is used up" if plan["skipped"] or picks
+            reason = ("the market is in a downtrend, so new buys are paused" if plan.get("paused") else
+                      "no room for new positions: cash or the risk limit is used up" if plan["skipped"] or picks
                       else "no candidates yet")
             self._publish(plan_review={"at": at, "date": today, "slot": slot, "summary": f"Nothing to review: {reason}.",
                                        "stocks": [], "model": None},

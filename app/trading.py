@@ -195,7 +195,10 @@ def preview(broker, params, context=None):
         except ValueError:
             pass
     rg = context.get("regime") or {}
-    if rg.get("level") in ("caution", "downtrend"):
+    if rg.get("level") == "downtrend":
+        warnings.append("Market downtrend: Stock Scout has paused new buys. In a 6-year backtest, buys made in "
+                        "downtrends lost money on average (-0.24R per trade). Consider staying in cash.")
+    elif rg.get("level") == "caution":
         warnings.append(f"{rg['label']}: {rg['text']}")
     if not clock.get("is_open"):
         info.append("Market is closed: the order will start working at the next open.")

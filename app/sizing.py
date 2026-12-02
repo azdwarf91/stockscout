@@ -172,6 +172,12 @@ def _hz(text):
     return horizon_days(text)
 
 
+PAUSE_TEXT = ("The S&P 500 is in a downtrend, so new buys are paused and the plan stays in cash. In a 6-year "
+              "backtest, buys made in downtrend weeks lost money on average (-0.24R per trade), the worst of any "
+              "market condition. Your current positions keep their stops. Buying resumes automatically when "
+              "the market recovers.")
+
+
 def buy_plan(pf, state, profiles=None):
     """The best set of new positions the account can open right now: Top Pick first, then the top 10
     in rank order, each sized with the normal rules after subtracting what earlier picks use.
@@ -206,6 +212,14 @@ def buy_plan(pf, state, profiles=None):
     if eq <= 0:
         return {"free_cash": 0, "risk_room": 0, "items": [], "skipped": [], "leftover_cash": 0, "risk_after": 0,
                 "equity": eq, "reserve": 0, "review_at": None, "review_summary": None, "review_sources": None}
+    if regime == "downtrend" and config.PAUSE_BUYS_IN_DOWNTREND:
+        return {"paused": PAUSE_TEXT, "free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2),
+                "items": [], "skipped": [{"symbol": c["symbol"], "label": c["label"],
+                                          "reason": "market downtrend: new buys paused"}
+                                         for c in order if c["symbol"] not in held],
+                "leftover_cash": round(max(free0, 0), 2), "risk_after": round(snap["open_risk"], 2), "equity": eq,
+                "reserve": round(eq * config.CASH_RESERVE_PCT / 100, 2), "review_at": None,
+                "review_summary": None, "review_sources": None}
     if config.FILL_RISK_BUDGET:
         return _fill_plan(order, held, used_sectors, review, snap, eq, free0, room0, rv_all)
     items, skipped = [], []
