@@ -164,3 +164,86 @@ def suggest_all(pf, state, profiles=None):
 def _hz(text):
     from .exits import horizon_days
     return horizon_days(text)
+
+
+def buy_plan(pf, state, profiles=None):
+    """The best set of new positions the account can open right now: Top Pick first, then the top 10
+    in rank order, each sized with the normal rules after subtracting what earlier picks use.
+    One stock per industry. Suggestions only."""
+    snap = account_snapshot(pf)
+    eq = snap["equity"]
+    regime = (state.get("regime") or {}).get("level")
+    sectors = {p["symbol"]: (profiles or {}).get(p["symbol"], {}).get("sector") for p in pf["positions"]}
+    held = {p["symbol"] for p in pf["positions"]} | {o["symbol"] for o in pf.get("pending") or []}
+    used_sectors = {s for s in sectors.values() if s}
+    tp = state.get("top_pick") or {}
+    picks = state.get("picks") or []
+    order = []
+    if tp.get("decision") == "buy" and tp.get("symbol"):
+        same = next((p for p in picks if p["symbol"] == tp["symbol"]), {})
+        order.append({"symbol": tp["symbol"], "label": "Top Pick", "plan": tp.get("plan") or same.get("plan") or {},
+                      "conviction": tp.get("conviction"), "top_pick": True, "earnings": same.get("earnings"),
+                      "horizon": tp.get("horizon"), "sector": tp.get("sector") or same.get("sector"),
+                      "name": tp.get("name")})
+    for i, p in enumerate(picks):
+        if any(o["symbol"] == p["symbol"] for o in order):
+            continue
+        order.append({"symbol": p["symbol"], "label": f"#{p.get('rank', i + 1)}", "plan": p.get("plan") or {},
+                      "conviction": p.get("conviction"), "earnings": p.get("earnings"), "horizon": p.get("horizon"),
+                      "sector": p.get("sector"), "name": p.get("name")})
+
+    rv_all = state.get("plan_review") or {}
+    today = dt.date.today().isoformat()
+    review = {x["symbol"]: x for x in (rv_all.get("stocks") or [])} if rv_all.get("date") in (None, today) else {}
+    free0 = snap["cash"] - snap["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
+    room0 = eq * config.MAX_TOTAL_RISK_PCT / 100 - snap["open_risk"]
+    items, skipped = [], []
+    sim = dict(snap, positions=list(snap["positions"]))
+    for c in order:
+        sym = c["symbol"]
+        if sym in held:
+            skipped.append({"symbol": sym, "label": c["label"], "reason": "already owned or ordered"})
+            continue
+        if c.get("sector") and c["sector"] in used_sectors:
+            skipped.append({"symbol": sym, "label": c["label"], "reason": f"already have {c['sector']}"})
+            continue
+        rv = review.get(sym)
+        if rv and rv["decision"] == "skip":
+            skipped.append({"symbol": sym, "label": c["label"], "reason": f"Claude's review: skip. {rv.get('headline', '')}"})
+            continue
+        plan = dict(c["plan"], **(rv["plan"] if rv and rv.get("plan_source") == "ai" else {}))
+        z = suggest(sim, {"symbol": sym, "entry": plan.get("entry_high"), "stop": plan.get("stop"),
+                          "conviction": (rv or {}).get("conviction") or c.get("conviction"), "top_pick": c.get("top_pick"),
+                          "earnings": c.get("earnings"), "horizon_days": _hz(c.get("horizon")),
+                          "sector": c.get("sector"), "reviewed": True}, regime, sectors)
+        if not z["shares"]:
+            skipped.append({"symbol": sym, "label": c["label"], "reason": z.get("why_zero") or "doesn't fit"})
+            continue
+        if z["dollars"] < eq * config.MIN_POSITION_PCT / 100:
+            skipped.append({"symbol": sym, "label": c["label"],
+                            "reason": f"only room for {z['shares']} share(s) ≈ {_money(z['dollars'])}, "
+                                      f"under the {config.MIN_POSITION_PCT:g}% minimum"})
+            continue
+        items.append({"symbol": sym, "name": c.get("name"), "label": c["label"], "shares": z["shares"],
+                      "dollars": z["dollars"], "risk": z["risk_dollars"], "pct_equity": z["pct_equity"],
+                      "entry": plan.get("entry_high"), "entry_low": plan.get("entry_low"), "stop": plan.get("stop"),
+                      "target": plan.get("target"), "sector": c.get("sector"), "conviction": c.get("conviction"),
+                      "limits": z["limits"], "review": rv})
+        # what this purchase uses up before sizing the next one
+        sim["cash"] -= z["dollars"]
+        sim["open_risk"] += z["risk_dollars"]
+        sim["positions"] = sim["positions"] + [{"symbol": sym, "qty": z["shares"], "price": plan["entry_high"],
+                                                "avg": plan["entry_high"], "stop": {"price": plan["stop"]}}]
+        sectors[sym] = c.get("sector")
+        if c.get("sector"):
+            used_sectors.add(c["sector"])
+        if sim["cash"] - sim["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100 < 1 or \
+                eq * config.MAX_TOTAL_RISK_PCT / 100 - sim["open_risk"] < 0.5:
+            break
+    leftover = sim["cash"] - sim["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
+    return {"review_at": rv_all.get("at") if review else None, "review_summary": rv_all.get("summary") if review else None,
+            "review_sources": rv_all.get("sources") if review else None,
+            "free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2), "items": items,
+            "skipped": skipped, "leftover_cash": round(max(leftover, 0), 2),
+            "risk_after": round(sim["open_risk"], 2), "equity": eq,
+            "reserve": round(eq * config.CASH_RESERVE_PCT / 100, 2)}
