@@ -59,17 +59,41 @@ def normalize(p):
     n = {"symbol": str(p.get("symbol") or "").strip().upper(), "qty": qty,
          "limit": _num(p.get("limit")), "stop": _num(p.get("stop")),
          "stop_limit": _num(p.get("stop_limit")) if p.get("use_stop_limit") else None,
-         "target": _num(p.get("target")), "entry": "gtc" if p.get("entry") == "gtc" else "day"}
+         "target": _num(p.get("target")),
+         "entry": p.get("entry") if p.get("entry") in ("gtc", "wait") else "day",
+         "expires": str(p.get("expires") or "")[:10]}
+    if n["entry"] == "wait":
+        try:
+            dt.date.fromisoformat(n["expires"])
+        except ValueError:
+            n["entry"] = "gtc"          # no valid expiry date: treat as good-until-canceled
     for k in ("limit", "stop", "stop_limit", "target"):
         if n[k] is not None:
             n[k] = px(n[k])
     return n
 
 
+def _cid(n):
+    """Tag our orders: ss-d- (today only), ss-g- (until canceled), ss-wYYYYMMDD- (pullback, expires)."""
+    if n["entry"] == "wait":
+        return f"ss-w{n['expires'].replace('-', '')}-{uuid.uuid4().hex[:16]}"
+    return f"ss-{'d' if n['entry'] == 'day' else 'g'}-{uuid.uuid4().hex[:20]}"
+
+
+def wait_expiry(cid):
+    """Expiry date of a pullback order from its tag, or None."""
+    if cid and cid.startswith("ss-w") and len(cid) > 12:
+        try:
+            return dt.date(int(cid[4:8]), int(cid[8:10]), int(cid[10:12]))
+        except ValueError:
+            return None
+    return None
+
+
 def build_order(n):
     body = {"symbol": n["symbol"], "qty": str(n["qty"]), "side": "buy", "type": "limit",
             "limit_price": fmt(n["limit"]),
-            "client_order_id": f"ss-{'d' if n['entry'] == 'day' else 'g'}-{uuid.uuid4().hex[:20]}"}
+            "client_order_id": _cid(n)}
     stop_leg = None
     if n["stop"]:
         stop_leg = {"stop_price": fmt(n["stop"])}
@@ -177,6 +201,10 @@ def preview(broker, params, context=None):
         info.append("Market is closed: the order will start working at the next open.")
     if n["entry"] == "day":
         info.append("Buy is good for today only: if it hasn't filled by the close, Stock Scout cancels it.")
+    elif n["entry"] == "wait":
+        info.append(f"Pullback order: waits for the price to come down to your limit, through the close on "
+                    f"{n['expires']}; Stock Scout cancels it after that, or sooner if the morning review "
+                    f"finds the story has changed.")
     else:
         info.append("Buy stays open until filled or canceled (Alpaca cancels after 90 days).")
     if n["stop"] or n["target"]:
@@ -250,8 +278,10 @@ def portfolio(broker):
             continue
         held = [x for x in orders if x["symbol"] == o["symbol"] and x["side"] == "sell" and x["status"] == "held"]
         ex = _exit_orders(held, o["symbol"], include_held=True)
+        cid = o.get("client_order_id") or ""
+        we = wait_expiry(cid)
         pending.append({**_slim(o), "stop": ex["stop"], "target": ex["target"],
-                        "auto_cancel": (o.get("client_order_id") or "").startswith("ss-d-")})
+                        "auto_cancel": cid.startswith("ss-d-"), "wait_until": we.isoformat() if we else None})
     pos_syms = {p["symbol"] for p in positions}
     other = [_slim(o) for o in orders if o["side"] == "sell" and o["symbol"] not in pos_syms
              and not (o["status"] == "held" and o["symbol"] in pending_syms)]
@@ -385,3 +415,37 @@ def cancel_stale_day_entries(broker, close_cutoff):
         except BrokerError as e:
             log_event("auto_cancel", o["symbol"], {"id": o["id"]}, error=str(e))
     return done
+
+
+def cancel_expired_wait_orders(broker, today):
+    """Cancel unfilled pullback orders whose last valid day was before `today`."""
+    done = []
+    for o in broker.open_orders():
+        we = wait_expiry(o.get("client_order_id") or "")
+        if o["side"] != "buy" or not we or we >= today or float(o.get("filled_qty") or 0) > 0:
+            continue
+        try:
+            broker.cancel_order(o["id"])
+            log_event("wait_expired", o["symbol"], {"id": o["id"], "limit": o.get("limit_price"), "until": we.isoformat()},
+                      result="pullback order expired unfilled")
+            done.append(o["symbol"])
+        except BrokerError as e:
+            log_event("wait_expired", o["symbol"], {"id": o["id"]}, error=str(e))
+    return done
+
+
+def waiting_orders(broker):
+    """Open, unfilled pullback orders with their bracket levels."""
+    orders = broker.open_orders()
+    out = []
+    for o in orders:
+        we = wait_expiry(o.get("client_order_id") or "")
+        if o["side"] != "buy" or not we:
+            continue
+        held = [x for x in orders if x["symbol"] == o["symbol"] and x["side"] == "sell" and x["status"] == "held"]
+        ex = _exit_orders(held, o["symbol"], include_held=True)
+        out.append({"id": o["id"], "symbol": o["symbol"], "qty": o.get("qty"), "limit": _num(o.get("limit_price")),
+                    "stop": (ex["stop"] or {}).get("price"), "target": (ex["target"] or {}).get("price"),
+                    "until": we.isoformat(), "placed": o.get("created_at"),
+                    "filled_qty": o.get("filled_qty")})
+    return out
