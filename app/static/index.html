@@ -777,6 +777,7 @@ function planDetails(i, bp) {
   const review = rv ? `<div style="grid-column:1/-1"><h4>Claude's review: ${rv.decision === "buy_now" ? "buy now" : rv.decision === "wait" ? "wait" : "skip"}
         <span class="dots">${"●".repeat(rv.conviction || 0)}${"○".repeat(5 - (rv.conviction || 0))}</span></h4>
       <b>${esc(rv.headline)}</b><div>${esc(rv.why_now)}</div>
+      ${(rv.rule_notes || []).map((n) => `<div class="msg-warn">Rule: ${esc(n)}</div>`).join("")}
       ${rv.decision === "wait" && rv.wait_for ? `<div class="msg-warn">Wait for: ${esc(rv.wait_for)}${rv.wait_limit ? ` · pullback order price ${money(rv.wait_limit)}, valid through ${esc(rv.wait_until)}` : " (no price-based order: the morning review re-checks it)"}</div>` : ""}
       ${rv.web_findings ? `<div class="note">Web check: ${esc(rv.web_findings)}</div>` : ""}
       ${deepFacts(rv.deep)}</div>
