@@ -52,6 +52,10 @@
   .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .tag { font-size: 12px; background: var(--chip); color: var(--muted); padding: 2px 8px; border-radius: 99px; }
   .dots { letter-spacing: 1px; color: var(--accent); }
+  details.behind > summary { cursor: pointer; list-style: none; }
+  details.behind > summary::-webkit-details-marker { display: none; }
+  details.behind > summary h2::before { content: "▸ "; color: var(--accent); }
+  details.behind[open] > summary h2::before { content: "▾ "; }
   details.more { border-top: 1px solid var(--line); }
   details.more summary { cursor: pointer; padding: 8px 16px 8px 62px; color: var(--accent); font-size: 13px; list-style: none; }
   details.more summary::-webkit-details-marker { display: none; }
@@ -190,11 +194,14 @@
   <h2>Scorecard <span id="scsub" class="sub"></span></h2>
   <div id="scorecard"><div class="empty">Loading scorecard…</div></div>
 
-  <h2>Top 10 to consider buying <span id="source" class="sub"></span></h2>
-  <div id="picks"><div class="empty">Loading…</div></div>
+  <details id="behind" class="behind">
+    <summary><h2>Behind the scenes <span class="sub">the candidates the Buy plan is built from: Claude's top 10 and the math screen's leaderboard</span></h2></summary>
+    <h2>Top 10 to consider buying <span id="source" class="sub"></span></h2>
+    <div id="picks"><div class="empty">Loading…</div></div>
 
-  <h2>Quant leaderboard <span class="sub">next names the screen likes, before AI review</span></h2>
-  <div class="tablewrap"><table id="quant"></table></div>
+    <h2>Quant leaderboard <span class="sub">next names the screen likes, before AI review</span></h2>
+    <div class="tablewrap"><table id="quant"></table></div>
+  </details>
 
   <dialog id="tradeDlg"><div class="dlg">
     <h3>Buy <span id="tdSymTitle"></span> <span class="mode" id="tdMode"></span></h3>
@@ -241,7 +248,8 @@
 
   <footer>
     Prices are ~15 minutes delayed (full-market data). Rankings refresh every <span id="scanmin">15</span> minutes
-    while the market is open; AI write-ups every <span id="aimin">60</span>; the Top Pick deep review twice a day. This is a screening and research tool, not
+    while the market is open; AI write-ups every <span id="aimin">60</span> minutes; Claude reviews the Buy plan each market morning
+    and checks your positions at midday. Backtests show the math screen alone has not beaten the S&amp;P 500. This is a screening and research tool, not
     financial advice. Check the chart, news and your own risk before any trade.
   </footer>
 </div>
@@ -310,10 +318,18 @@ function renderStatus(st, s) {
   }
 }
 
+(function rememberBehind() {
+  const d = document.getElementById("behind");
+  if (!d) return;
+  try { d.open = localStorage.getItem("behindOpen") === "1"; } catch (e) { /* storage unavailable */ }
+  d.addEventListener("toggle", () => { try { localStorage.setItem("behindOpen", d.open ? "1" : "0"); } catch (e) { /* ignore */ } });
+})();
+
 function pickCard(p, i) {
   const plan = p.plan || {};
   const mid = (plan.entry_low + plan.entry_high) / 2;
-  const rr = plan.stop && plan.target ? ((plan.target - mid) / (mid - plan.stop)).toFixed(1) : null;
+  const buyAt = plan.entry_high || mid;   // the Trade button's limit price: top of the buy zone
+  const rr = plan.stop && plan.target && buyAt > plan.stop ? ((plan.target - buyAt) / (buyAt - plan.stop)).toFixed(1) : null;
   const since = p.price_at_pick ? p.price / p.price_at_pick - 1 : null;
   const conv = p.conviction ? `<span class="dots" title="Conviction ${p.conviction}/5">${"●".repeat(p.conviction)}${"○".repeat(5 - p.conviction)}</span>` : "";
   const tags = [p.sector, p.horizon && "Horizon " + p.horizon, p.earnings && "Earnings " + p.earnings,
@@ -332,7 +348,7 @@ function pickCard(p, i) {
         <div><span class="l">Buy zone</span><span class="v">${money(plan.entry_low)}–${plan.entry_high != null ? Number(plan.entry_high).toFixed(2) : "–"}</span></div>
         <div><span class="l">Stop</span><span class="v down">${money(plan.stop)}</span></div>
         <div><span class="l">Target</span><span class="v up">${money(plan.target)}</span></div>
-        <div><span class="l">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
+        <div><span class="l" title="If bought at the top of the buy zone, which is the Trade button's limit price">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
       </div>
     </div>
     <div class="thesis">${esc(p.thesis)}<div class="tags">${tags}<button class="btn-trade btn-sm" data-trade="${esc(p.symbol)}" data-src="pick">Trade</button></div>
@@ -436,7 +452,8 @@ function renderTopPick(s) {
   }
   const plan = tp.plan || {};
   const mid = (plan.entry_low + plan.entry_high) / 2;
-  const rr = plan.stop && plan.target ? ((plan.target - mid) / (mid - plan.stop)).toFixed(1) : null;
+  const buyAt = plan.entry_high || mid;   // the Trade button's limit price: top of the buy zone
+  const rr = plan.stop && plan.target && buyAt > plan.stop ? ((plan.target - buyAt) / (buyAt - plan.stop)).toFixed(1) : null;
   const since = tp.price_at_pick && tp.price ? tp.price / tp.price_at_pick - 1 : null;
   const inZone = tp.price != null && tp.price >= plan.entry_low && tp.price <= plan.entry_high;
   const zoneNote = tp.price == null ? "" : inZone ? `<span class="up">In the buy zone now</span>` :
@@ -454,7 +471,7 @@ function renderTopPick(s) {
       <div><span class="l">Buy zone</span><span class="v">${money(plan.entry_low)}–${plan.entry_high != null ? Number(plan.entry_high).toFixed(2) : "–"}</span></div>
       <div><span class="l">Stop</span><span class="v down">${money(plan.stop)}</span></div>
       <div><span class="l">Target</span><span class="v up">${money(plan.target)}</span></div>
-      <div><span class="l">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
+      <div><span class="l" title="If bought at the top of the buy zone, which is the Trade button's limit price">Reward : risk</span><span class="v">${rr ? rr + " : 1" : "–"}</span></div>
     </div>
     <div class="meta" style="margin:-6px 0 12px">${zoneNote} · Picked at ${money(tp.price_at_pick)} (<span class="${cls(since)}">${pct(since)}</span> since) · Horizon ${esc(tp.horizon || "–")}</div>
     <p>${esc(tp.why_now)}</p>
