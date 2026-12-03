@@ -40,6 +40,9 @@ AI_MAX_CALLS_PER_DAY = _i("AI_MAX_CALLS_PER_DAY", 4)
 ANTHROPIC_MODEL = _s("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 # --- Junk filter ---
+# Trade-plan guardrails applied to every AI plan and checked in the order preview
+MIN_REWARD_RISK = _f("MIN_REWARD_RISK", 1.8)   # at the actual buy price (top of the buy zone)
+MIN_STOP_ATR = _f("MIN_STOP_ATR", 1.5)         # stop at least this many average daily ranges below the buy price
 MIN_PRICE = _f("MIN_PRICE", 5.0)
 MIN_DOLLAR_VOLUME = _f("MIN_DOLLAR_VOLUME", 20_000_000)   # 20-day average
 MIN_MARKET_CAP_M = _f("MIN_MARKET_CAP_M", 1000)           # in $ millions

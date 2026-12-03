@@ -185,6 +185,19 @@ def preview(broker, params, context=None):
             warnings.append("Stop is less than 1% below the buy price; normal price wiggles may trigger it.")
     if not n["stop"]:
         warnings.append("No stop-loss: nothing will limit your loss if it drops.")
+    atr = context.get("atr")
+    if n["stop"] and n["limit"] and atr and n["limit"] - n["stop"] < config.MIN_STOP_ATR * atr:
+        warnings.append(f"Stop is only ${n['limit'] - n['stop']:.2f} below your buy price, about "
+                        f"{(n['limit'] - n['stop']) / atr:.1f}x this stock's normal daily range (${atr:.2f}). "
+                        f"Ordinary swings often hit stops this close; Stock Scout uses at least "
+                        f"{config.MIN_STOP_ATR:g}x (about ${n['limit'] - config.MIN_STOP_ATR * atr:.2f}).")
+    if n["stop"] and n["target"] and n["limit"] and n["limit"] > n["stop"]:
+        rr = (n["target"] - n["limit"]) / (n["limit"] - n["stop"])
+        if rr < config.MIN_REWARD_RISK:
+            ok = (n["target"] + config.MIN_REWARD_RISK * n["stop"]) / (1 + config.MIN_REWARD_RISK)
+            warnings.append(f"Reward:risk at ${n['limit']:.2f} is {rr:.1f}:1, below Stock Scout's "
+                            f"{config.MIN_REWARD_RISK:g}:1 minimum. It reaches {config.MIN_REWARD_RISK:g}:1 "
+                            f"at a buy price of about ${ok:.2f}.")
     if n["stop_limit"]:
         warnings.append("Stop-limit can fail to sell if the price gaps below your limit (e.g. bad news overnight).")
     if context.get("earnings"):

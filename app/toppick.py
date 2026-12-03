@@ -226,7 +226,17 @@ be pickier; in "downtrend" only exceptional setups get buy_now. Use only the dat
 your searches return; never invent facts. Plain English, specific numbers.
 
 You may adjust a stock's plan (stop < entry_low <= entry_high < target, near the current price); \
-leave the numbers null to keep the given plan.
+leave the numbers null to keep the given plan. Hard rules, enforced by the system after your answer:
+- The investor buys at entry_high. buy_now needs reward:risk of at least {min_rr}:1 measured from \
+entry_high ((target - entry_high) / (entry_high - stop)). If it is lower, say "wait" with a wait_limit \
+where the math works. Set targets at realistic levels (prior highs, resistance, a sensible measured \
+move), never just high enough to pass the rule.
+- The stop must be at least {min_atr}x the stock's average daily range (atr) below entry_high; tighter \
+stops get hit by ordinary noise. The system widens any stop that is closer.
+
+"your_holdings" lists what the investor already owns (sector, industry, recent run-up). Judge each \
+candidate as an addition to that portfolio: if it repeats the same bet (same sector or theme, another \
+momentum stock after a big run), say so and demand a clearly better setup before buy_now.
 
 For "wait" stocks where the issue is PRICE (extended, want a pullback), give wait_limit: the price \
 you would happily buy at (below the current price, above the stop, usually near the 20-day average \
@@ -278,7 +288,50 @@ def wait_expiry_date(days, earnings=None, today=None):
     return end
 
 
-def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None, waiting=None):
+def _atr_of(p, it):
+    """Average daily range in dollars for a pick (from its screen stats)."""
+    try:
+        pct = (p.get("stats") or {}).get("atr_pct") or p.get("atr_pct")
+        price = p.get("price") or it.get("entry")
+        return float(pct) * float(price) if pct and price else None
+    except (TypeError, ValueError):
+        return None
+
+
+def apply_guardrails(dec, plan, price, atr, wait_limit=None):
+    """Enforce the stop floor and minimum reward:risk at the buy price (entry_high).
+    Returns (decision, plan, wait_limit, notes)."""
+    notes = []
+    plan = dict(plan)
+    eh, stop, tgt = plan.get("entry_high"), plan.get("stop"), plan.get("target")
+    if not (eh and stop and tgt):
+        return dec, plan, wait_limit, notes
+    if atr and eh - stop < config.MIN_STOP_ATR * atr:
+        new_stop = round(eh - config.MIN_STOP_ATR * atr, 2)
+        notes.append(f"Stop widened from ${stop:.2f} to ${new_stop:.2f} ({config.MIN_STOP_ATR:g}x the "
+                     f"${atr:.2f} average daily range) so normal swings don't trigger it.")
+        stop = plan["stop"] = new_stop
+        if plan.get("entry_low") and plan["entry_low"] <= stop:
+            plan["entry_low"] = round(min(eh, stop + 0.25 * atr), 2)
+    rr = (tgt - eh) / (eh - stop) if eh > stop else 0
+    k = config.MIN_REWARD_RISK
+    ok_price = round((tgt + k * stop) / (1 + k), 2)           # buy price where reward:risk = k
+    if dec == "buy_now" and rr < k:
+        dec = "wait"
+        sane = price and stop < ok_price < price and ok_price > 0.85 * price
+        wait_limit = ok_price if sane else None
+        notes.append(f"Changed from BUY NOW to WAIT: reward:risk at ${eh:.2f} is {rr:.1f}:1, below the "
+                     f"{k:g}:1 minimum" + (f"; it reaches {k:g}:1 at ${ok_price:.2f}." if sane else "."))
+    elif dec == "wait" and wait_limit and wait_limit > ok_price:
+        if price and stop < ok_price and ok_price > 0.85 * price:
+            notes.append(f"Pullback price lowered from ${wait_limit:.2f} to ${ok_price:.2f} so reward:risk "
+                         f"is at least {k:g}:1.")
+            wait_limit = ok_price
+    return dec, plan, wait_limit, notes
+
+
+def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None, waiting=None,
+             holdings=None):
     """items: Buy plan rows (symbol, shares, dollars, risk, entry, stop, target...)."""
     runner = runner or clients.claude
     cands = []
@@ -291,11 +344,13 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
         cands.append(c)
     payload = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
                "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands,
-               "waiting_orders": waiting or []}
+               "your_holdings": holdings or [], "waiting_orders": waiting or []}
     tools = None
     if config.TOP_PICK_WEB_SEARCH:
         tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": config.WEB_SEARCH_MAX_USES}]
-    text, usage, meta = runner(PLAN_SYSTEM, "Buy plan (prices ~15 minutes delayed):\n" +
+    system = PLAN_SYSTEM.replace("{min_rr}", f"{config.MIN_REWARD_RISK:g}").replace(
+        "{min_atr}", f"{config.MIN_STOP_ATR:g}")
+    text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
                                max_tokens=10000, model=config.TOP_PICK_MODEL, tools=tools, return_meta=True)
     data = _extract_json(text)
@@ -318,6 +373,22 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
                 plan, src = {k: round(v, 2) for k, v in new.items()}, "ai"
         except (KeyError, TypeError, ValueError):
             pass
+        price_now = (picks_by_sym.get(sym) or {}).get("price") or it.get("entry")
+        wl_in = None
+        if dec == "wait" and s.get("wait_limit"):
+            try:
+                wl_in = float(s["wait_limit"])
+            except (TypeError, ValueError):
+                wl_in = None
+        dec, plan, wl_in, rule_notes = apply_guardrails(dec, plan, price_now,
+                                                         _atr_of(picks_by_sym.get(sym) or {}, it), wl_in)
+        if rule_notes:
+            src = src + "+rules"
+            if wl_in:
+                s["wait_limit"] = wl_in
+                s.setdefault("wait_days", 3)
+                if not s.get("wait_for"):
+                    s["wait_for"] = f"a pullback to ${wl_in:.2f}"
         try:
             conv = max(1, min(5, int(s.get("conviction") or 3)))
         except (TypeError, ValueError):
@@ -347,6 +418,7 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
                        "bear_case": s.get("bear_case") or [], "invalidation": s.get("invalidation", ""),
                        "wait_for": s.get("wait_for", ""), "horizon": s.get("horizon", ""), "conviction": conv,
                        "web_findings": s.get("web_findings", ""), "plan": plan, "plan_source": src, "deep": d,
+                       "rule_notes": rule_notes,
                        "name": (picks_by_sym.get(sym) or {}).get("name"), "sector": (picks_by_sym.get(sym) or {}).get("sector"),
                        "price_at_review": (picks_by_sym.get(sym) or {}).get("price")})
     wsyms = {w["symbol"] for w in (waiting or [])}

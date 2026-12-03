@@ -527,7 +527,8 @@ class Engine:
                               self.alpaca, self.finnhub, self.sec, self.etf_feat, self.spy_feat)
         kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
         res = toppick.run_plan(items, by_sym, deep, self.state.get("spy"), self.state.get("market_note", ""),
-                               regime=(self.state.get("regime") or {}).get("level"), waiting=waiting, **kwargs)
+                               regime=(self.state.get("regime") or {}).get("level"), waiting=waiting,
+                               holdings=self._holdings_brief(pf), **kwargs)
         for d in res.get("waiting_decisions") or []:
             if d["action"] != "cancel":
                 continue
@@ -810,7 +811,26 @@ class Engine:
     def trade_context(self, symbol):
         ctx = self._trade_context(symbol)
         ctx["regime"] = self.state.get("regime")
+        try:
+            ctx["atr"] = (self.features_for(symbol) or {}).get("atr")
+        except Exception:
+            ctx["atr"] = None
         return ctx
+
+    def _holdings_brief(self, pf):
+        """What the account already owns, for the morning review's portfolio view."""
+        recs = exits.load()
+        out = []
+        for p in pf.get("positions") or []:
+            sym = p["symbol"]
+            f = self.feat_cache.get(sym) or {}
+            prof = self.profiles.get(sym) or {}
+            first = (recs.get(sym) or {}).get("first_seen")
+            out.append({"symbol": sym, "industry": prof.get("sector"),
+                        "value": round(p["qty"] * p["price"], 2), "pl_pct": p.get("pl_pct"),
+                        "return_1m": f.get("r1m"), "return_3m": f.get("r3m"),
+                        "days_held": (dt.date.today() - dt.date.fromisoformat(first)).days if first else None})
+        return out
 
     def _trade_context(self, symbol):
         """Plan + earnings for a symbol from the current picks, for order warnings."""
