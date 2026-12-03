@@ -646,6 +646,7 @@ async function loadPortfolio() {
           ${ai.verdict === "swap" && !ai.candidate_reviewed ? ` <span class="msg-warn">⚠ ${esc(ai.swap_to)} hasn't had a news review; check it before buying.</span>` : ""}
           <div>${esc(ai.reason)}</div>
           ${ai.holding_outlook ? `<div class="note"><b>${esc(c.symbol)}:</b> ${esc(ai.holding_outlook)}</div>` : ""}
+          ${ai.best_alternative && ai.verdict !== "swap" ? `<div class="note"><b>Best alternative considered:</b> ${esc(ai.best_alternative)}</div>` : ""}
           ${ai.candidate_edge ? `<div class="note"><b>${esc(ai.swap_to)}:</b> ${esc(ai.candidate_edge)}</div>` : ""}
           ${ai.ai_input ? `<details><summary class="note" style="cursor:pointer">Show exactly what Claude saw</summary><pre class="raw">${esc(JSON.stringify(ai.ai_input, null, 1))}</pre></details>` : ""}</div>`
         : `<div class="verdict note">Claude hasn't compared this holding yet. Press "Ask Claude to compare now".</div>`;
