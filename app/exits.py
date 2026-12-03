@@ -213,6 +213,67 @@ def run_rules(broker, features_for, earnings):
     return actions
 
 
+def _num(x):
+    try:
+        x = float(x)
+        return x if x > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _remember_review(sym, a, act, price):
+    """Keep this review (and its numeric watch trigger) so tomorrow's review and the after-close
+    check can use it. A new review replaces the old trigger and clears a hit."""
+    below, above = _num(a.get("watch_below")), _num(a.get("watch_above"))
+    by = a.get("watch_by")
+    try:
+        by = dt.date.fromisoformat(str(by)[:10]).isoformat() if by else None
+    except ValueError:
+        by = None
+    if below and below >= price:
+        below = None                      # would trigger immediately: not a real trigger
+    watch = {"text": a.get("watch") or "", "below": below,
+             "above": above if (above and by) else None, "by": by if (above and by) else None}
+    with _lock:
+        d = load()
+        if sym not in d:
+            return
+        d[sym]["last_review"] = {"date": dt.date.today().isoformat(), "action": act,
+                                 "reason": a.get("reason", ""), "fundamental": a.get("fundamental", ""),
+                                 "key_risk": a.get("key_risk", ""), "watch": watch}
+        d[sym]["watch"] = watch
+        d[sym].pop("watch_hit", None)
+        save(d)
+
+
+def check_watch(positions, today=None):
+    """After the close: did any position hit the trigger its last review set? Marks it (once) so the
+    next review must act on it. Returns [(symbol, message)] for alerts."""
+    today = today or dt.date.today()
+    out = []
+    with _lock:
+        d = load()
+        for p in positions:
+            rec = d.get(p["symbol"]) or {}
+            w = rec.get("watch") or {}
+            if rec.get("watch_hit") or not w:
+                continue
+            close = p["price"]
+            msg = None
+            if w.get("below") and close < w["below"]:
+                msg = f"closed at ${close:.2f}, below the ${w['below']:.2f} early-exit level"
+            elif w.get("above") and w.get("by") and today.isoformat() >= w["by"] and close < w["above"]:
+                msg = f"still ${close:.2f} on {w['by']}, short of the ${w['above']:.2f} it needed (dead money)"
+            if msg:
+                rec["watch_hit"] = {"date": today.isoformat(), "what": msg, "trigger": w.get("text")}
+                rec["last_note"] = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                                    "text": f"Watch trigger hit: {msg}. The next AI review must act on it."}
+                out.append((p["symbol"], msg))
+        if out:
+            save(d)
+    return out
+
+
 def _note(sym, text):
     with _lock:
         d = load()
@@ -255,8 +316,29 @@ the account mode is paper.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
 
+Write like an experienced trader briefing the investor. For every position give:
+- reason: 1-2 sentences on the decision, with specific numbers (prices, % moves, distance to stop/target).
+- fundamental: one line on the latest earnings result or guidance and what it means for this trade \
+(from research or the thesis at buy); write "not in the data" if it is missing, never guess.
+- watch: ONE concrete early-exit trigger short of the stop, with a price or a time limit \
+(e.g. "a close below $46.50, the 20-day average, on heavy volume" or "no new high by Dec 24: dead money").
+- key_risk: the single biggest risk to this position right now, specific to it (e.g. high beta in a \
+weak market, guidance warning, insider selling, a thin target, a big recent run-up).
+Label anything that is an inference rather than a fact in the data with "(unverified)". If several \
+positions are the same bet (same sector or theme, all momentum after big runs), say so in key_risk.
+
+Also give the watch trigger as numbers so the system can check it after each close: \
+watch_below = a closing price that would trigger it (or null), and/or watch_above + watch_by = a \
+price the stock must close above by a date (YYYY-MM-DD) or it is dead money (or nulls).
+
+Memory: "previous_review" is what you said last time (decision, reasons, watch trigger, key risk). \
+Start each reason by saying what changed since then, or "No change since <date>". If \
+"watch_triggered" is set, your own trigger was hit: either exit, or explain specifically why the \
+situation is different from what you expected, and set a new trigger.
+
 Return ONLY JSON: {"positions": [{"symbol": "...", "action": "...", "new_stop": null, \
-"new_target": null, "reason": "1-2 sentences"}]}"""
+"new_target": null, "reason": "...", "fundamental": "...", "watch": "...", "key_risk": "...", \
+"watch_below": null, "watch_above": null, "watch_by": null}]}"""
 
 
 def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=None, regime=None):
@@ -284,7 +366,8 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             "next_earnings": earnings.get(sym),
             "trend": {k: (round(f[k], 3) if isinstance(f.get(k), float) else f.get(k))
                       for k in ("r1w", "r1m", "r3m", "sma20", "sma50", "sma200", "rsi", "atr", "off_high")},
-            "news_7d": news})
+            "news_7d": news,
+            "previous_review": rec.get("last_review"), "watch_triggered": rec.get("watch_hit")})
     if not items:
         return {"reviewed": 0, "actions": []}
     if research_fn:
@@ -304,6 +387,11 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             continue
         p = by[sym]
         act, reason = a.get("action", "hold"), a.get("reason", "")
+        extra = [f"{lbl}: {str(a.get(k)).strip().rstrip('.')}." for k, lbl in
+                 (("fundamental", "Fundamentals"), ("watch", "Watch"), ("key_risk", "Key risk")) if a.get(k)]
+        if extra:
+            reason = (reason.strip() + " " + " ".join(extra)).strip()
+        _remember_review(sym, a, act, p["price"])
         cur_stop = (p.get("stop") or {}).get("price")
         cur_target = (p.get("target") or {}).get("price")
         try:

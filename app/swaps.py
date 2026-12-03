@@ -41,10 +41,18 @@ the account mode is paper.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
 
+Be specific, like a trader explaining a decision to a colleague:
+- In every reason, name the BEST alternative you considered for that holding and the specific \
+numbers that made it lose (or win): e.g. "PLMR has 2.0:1 from today vs 1.2:1 for PGNY, but ...".
+- Mention the holding's latest earnings or guidance if the research has it; never guess.
+- Label anything that is an inference rather than a fact in the data with "(unverified)".
+- The summary must say something specific about each holding, not a generic "all intact".
+
 Use only the data given. Return ONLY JSON:
-{"summary": "one or two sentences overall",
+{"summary": "one or two sentences overall, specific to each holding",
  "holdings": [{"symbol": "HELD", "verdict": "keep" or "swap", "swap_to": "TICKER or null",
    "confidence": 1-5, "reason": "2-3 sentences with specific numbers from the table",
+   "best_alternative": "TICKER: one line on why it lost (or won), with numbers",
    "holding_outlook": "one line", "candidate_edge": "one line, only for swaps"}]}"""
 
 SLIM = ("symbol", "name", "sector", "source", "reviewed", "price", "score", "upside", "downside", "rr_now",
@@ -136,6 +144,7 @@ def review(engine, runner=None):
         cand = allowed[sym].get(to) if ok else None
         out.append({"symbol": sym, "verdict": "swap" if ok else "keep", "swap_to": to if ok else None,
                     "confidence": conf, "reason": h.get("reason", ""),
+                    "best_alternative": h.get("best_alternative", ""),
                     "holding_outlook": h.get("holding_outlook", ""),
                     "candidate_edge": h.get("candidate_edge", "") if ok else "",
                     "candidate_reviewed": bool(cand and cand.get("reviewed")),

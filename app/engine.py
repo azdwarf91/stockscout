@@ -608,6 +608,14 @@ class Engine:
             except Exception as e:
                 log.warning("track record update failed: %s", e)
             try:
+                for sym, msg in exits.check_watch(trading.portfolio(self.alpaca)["positions"]):
+                    alerts.send(f"{sym}: early-exit trigger hit", f"{sym} {msg}. Claude set this trigger in its "
+                                "last review. The next midday review will sell it or explain why not. "
+                                "You can also sell it yourself with Sell now.", priority="high",
+                                tags=["warning"], email=True)
+            except Exception as e:
+                log.warning("watch check failed: %s", e)
+            try:
                 self.daily_summary(canceled)
             except Exception as e:
                 self._error("daily summary", e)
