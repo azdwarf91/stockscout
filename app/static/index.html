@@ -249,7 +249,7 @@
   <footer>
     Prices are ~15 minutes delayed (full-market data). Rankings refresh every <span id="scanmin">15</span> minutes
     while the market is open; AI write-ups every <span id="aimin">60</span> minutes; Claude reviews the Buy plan each market morning
-    and checks your positions at midday. Backtests show the math screen alone has not beaten the S&amp;P 500. This is a screening and research tool, not
+    and checks your positions in the afternoon (sooner if a holding drops sharply). Backtests show the math screen alone has not beaten the S&amp;P 500. This is a screening and research tool, not
     financial advice. Check the chart, news and your own risk before any trade.
   </footer>
 </div>
@@ -661,7 +661,7 @@ async function loadPortfolio() {
       ${swBusy}
       <button class="btn-sm" id="swapcheck" ${mg.swaps_running || mg.swaps_queued ? "disabled" : ""}>${mg.swaps_running ? "Comparing…" : mg.swaps_queued ? "Queued…" : "Ask Claude to compare now"}</button></div>
       ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
-      <div class="note">Claude checks each holding against the top 10, the Top Pick and its 3 best same-industry stocks. Below: the holding and, only if Claude recommends a swap, the stock to swap into (⚠ = screen numbers only, not yet news-reviewed). Numbers stay live; the verdict updates daily after 9:00am or on request.</div>
+      <div class="note">Claude checks each holding against the top 10, the Top Pick and its 3 best same-industry stocks. Below: the holding and, only if Claude recommends a swap, the stock to swap into (⚠ = screen numbers only, not yet news-reviewed). Numbers stay live; the verdict updates each market day after the ${esc(etToLocal(mg.review_time_et || "15:00"))} position review, or on request.</div>
       ${sets || `<div class="note">${esc(j.compare_error || "Waiting for the first ranking.")}</div>`}
       <div class="note" style="margin-top:6px">Nothing is sold or bought until you press Swap into and then place the buy.</div></div>`;
   }
