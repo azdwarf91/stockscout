@@ -141,6 +141,42 @@ def _no_pen(r):
     return sum(v for k, v in r["parts"].items() if k != "penalty")
 
 
+GAP_MIN, GAP_VOL_X, GAP_WINDOW = 0.04, 3.0, 20
+
+
+def gap_events(b):
+    """Earnings-style gaps (proxy for post-earnings drift; old earnings dates aren't free):
+    opened >= 4% above the prior close on >= 3x the prior 20-day average volume, and closed in the
+    upper half of that day's range (buyers held the gap). Returns (last_event_index, gap_size,
+    gap_low) arrays: for each day, the most recent such day at or before it (-1 if none)."""
+    c, o, h, l, v = b["c"], b["o"], b["h"], b["l"], b["v"]
+    n = len(c)
+    last = np.full(n, -1, np.int32)
+    size = np.zeros(n)
+    low = np.zeros(n)
+    if n < 22:
+        return last, size, low
+    avgv = np.convolve(v, np.ones(20) / 20, mode="full")[:n]       # mean of v[j-19..j]
+    prev_avg = np.concatenate([[np.inf], avgv[:-1]])                # average BEFORE day j
+    prev_avg[:20] = np.inf
+    gap = np.concatenate([[0.0], o[1:] / c[:-1] - 1])
+    upper = c >= l + 0.5 * (h - l)
+    ev = (gap >= GAP_MIN) & (v >= GAP_VOL_X * prev_avg) & upper
+    cur = -1
+    for j in range(n):
+        if ev[j]:
+            cur = j
+        last[j] = cur
+    size[ev] = gap[ev]
+    low[ev] = l[ev]
+    return last, size, low
+
+
+def _gap(r):
+    g = r.get("gap")
+    return g is not None and g["held"]
+
+
 # key: (label, filter or None, sort key). All use the live 3-per-industry cap. Rows arrive scored.
 VARIANTS = [
     ("current", "Current score (live today)", None, lambda r: r["score"]),
@@ -156,6 +192,11 @@ VARIANTS = [
      lambda r: r["f"]["mom"] / max(r["f"]["atr_pct"], 0.005)),
     ("near_high", "Closest to 52-week high, uptrends only", lambda r: _uptrend(r["f"]),
      lambda r: (r["f"]["off_high"], r["f"]["mom"])),
+    ("gap_drift", "Earnings-style gap in the last month (biggest gap first)", _gap,
+     lambda r: r["gap"]["size"]),
+    ("gap_drift_trend", "Earnings-style gap, uptrends only, skip extreme (ATR > 7%)",
+     lambda r: _gap(r) and _uptrend(r["f"]) and r["f"]["atr_pct"] <= 0.07, lambda r: r["gap"]["size"]),
+    ("gap_plus_score", "Current score, only stocks with an earnings-style gap", _gap, lambda r: r["score"]),
 ]
 
 
@@ -194,6 +235,7 @@ def run(data, sectors, years, progress=print):
     # instead of dropping it (dropping it is exactly the survivorship bias)
     cutoff = dates[-6]
     ended = {s for s in syms if data[s]["d"][-1] < cutoff}
+    gaps = {s: gap_events(data[s]) for s in syms}
     periods = []
     t0 = time.time()
     for n, ri in enumerate(rebal):
@@ -215,8 +257,14 @@ def run(data, sectors, years, progress=print):
             if not f or f["price"] < config.MIN_PRICE or f["adv20"] < config.MIN_DOLLAR_VOLUME:
                 continue
             fwd = b["c"][min(k + HOLD, n_b - 1)] / b["c"][k] - 1
+            ge = gaps[s]
+            j = int(ge[0][k])
+            gap = None
+            if j >= 0 and k - j <= GAP_WINDOW:
+                # "held": still above the gap day's low (the gap hasn't been filled/failed)
+                gap = {"size": float(ge[1][j]), "days": k - j, "held": bool(b["c"][k] >= ge[2][j])}
             rows.append({"symbol": s, "sector": sectors.get(s) or s, "f": f, "k": k, "fwd": fwd,
-                         "ended": s in ended})
+                         "ended": s in ended, "gap": gap})
         if len(rows) < 50:
             continue
         scoring.score(rows, frozenset())
