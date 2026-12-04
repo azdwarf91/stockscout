@@ -656,7 +656,7 @@ async function loadPortfolio() {
       return `<details class="cmp" id="cmp-${esc(c.symbol)}"><summary><b>${esc(c.symbol)}</b> ${label ? "· " + label : "· not checked yet"}</summary>${verdict}${table}</details>`;
     }).join("");
     const swBusy = busy(mg.swaps_queued, mg.swaps_running, sw.at, "comparing your holdings", "1–2 min");
-    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"}</span></h3>
+    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"} · runs automatically each market day after the ${esc(etToLocal(mg.review_time_et || "12:00"))} position review</span></h3>
       ${swBusy}
       <button class="btn-sm" id="swapcheck" ${mg.swaps_running || mg.swaps_queued ? "disabled" : ""}>${mg.swaps_running ? "Comparing…" : mg.swaps_queued ? "Queued…" : "Ask Claude to compare now"}</button></div>
       ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
