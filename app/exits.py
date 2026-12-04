@@ -1,7 +1,7 @@
 """Exit manager: adjusts stops/targets on positions you hold.
 
 Rules (every scan while the market is open), using R = buy price - original stop:
-  1. Up 1R            -> stop to breakeven (your buy price)
+  1. Up 1R            -> stop to breakeven (your buy price); OFF by default (BREAKEVEN_MODE)
   2. Up 1.5R          -> trail the stop 2.5 x ATR below the highest price since buying
   3. Earnings next day and in profit -> tighten the stop to max(buy price, price - 1 ATR)
   4. Within 2% of target with a strong trend -> lift the target by 1R (let winners run)
@@ -98,7 +98,11 @@ def plan_changes(sym, pos, rec, f, earnings_date, today=None):
 
     if stop is not None:
         cand, why = stop, []
-        if gain_R >= 1 and entry > cand:
+        be_gain = gain_R
+        if config.BREAKEVEN_MODE == "close":
+            pc = f.get("prev_close") if f else None
+            be_gain = (pc - entry) / R if pc else -1
+        if config.BREAKEVEN_MODE in ("close", "intraday") and be_gain >= 1 and entry > cand:
             cand = entry
             why.append(f"up {gain_R:.1f}R: stop to breakeven")
         if gain_R >= 1.5 and atr:

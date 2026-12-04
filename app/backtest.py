@@ -135,7 +135,7 @@ def simulate_plan(bars, i, plan):
 DYN_HOLD = 63          # live positions have no time limit; give the moving-stop rules up to ~3 months
 DYN_RULES = [
     ("fixed", "Fixed stop and 2:1 target (no moves)", dict(be=None, trail=False, target=True)),
-    ("live", "Live rules: breakeven at +1R (intraday), trail after +1.5R, target", dict(be="intraday", trail=True, target=True)),
+    ("live", "Old live rule: breakeven at +1R (intraday), trail after +1.5R, target", dict(be="intraday", trail=True, target=True)),
     ("be_close", "Breakeven only after a CLOSE above +1R, trail, target", dict(be="close", trail=True, target=True)),
     ("trail_only", "No breakeven; trail after +1.5R, target", dict(be=None, trail=True, target=True)),
     ("no_target", "Breakeven on close + trail, NO target (let winners run)", dict(be="close", trail=True, target=False)),
@@ -531,8 +531,8 @@ def dynamic_html(s):
 <table><tr><th>Exit rule</th><th>Avg result</th><th>Wins</th><th>Break-even exits</th><th>Big wins (3R+)</th>
 <th>Avg days held</th><th>Trades</th></tr>{rows}</table>"""
     return f"""<h2>Moving-stop rules (the live exit manager), held up to 3 months</h2>
-<p class="m">The live system moves stops as a trade works: to breakeven at +1R, then trailing 2.5 average daily
-ranges under the high after +1.5R. These tables replay those rules on the same picks. "Break-even exits" are trades
+<p class="m">The live system trails the stop 2.5 average daily ranges under the high after +1.5R (it no longer
+jumps to breakeven at +1R, after this test showed that shook out winners). These tables replay those rules on the same picks. "Break-even exits" are trades
 closed within ±0.05R, usually by a breakeven stop. The highlighted row has the best average result.</p>{blocks}"""
 
 
