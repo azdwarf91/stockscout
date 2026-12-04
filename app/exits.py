@@ -341,6 +341,16 @@ Return ONLY JSON: {"positions": [{"symbol": "...", "action": "...", "new_stop": 
 "watch_below": null, "watch_above": null, "watch_by": null}]}"""
 
 
+def _stop_floor(ns, price, atr):
+    """Claude's tightened stop may not sit closer than MIN_STOP_ATR average daily ranges below the
+    price (the same floor new plans get), so ordinary swings don't knock the position out."""
+    if not atr or price - ns >= config.MIN_STOP_ATR * atr:
+        return ns, ""
+    floor = trading.px(price - config.MIN_STOP_ATR * atr)
+    return floor, (f"(Rule: stop lowered from ${ns:.2f} to ${floor:.2f}, {config.MIN_STOP_ATR:g}x the "
+                   f"${atr:.2f} average daily range below the price.)")
+
+
 def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=None, regime=None):
     runner = runner or clients.claude
     pf = trading.portfolio(broker)
@@ -405,6 +415,9 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             new_stop, new_target = cur_stop, cur_target
             if act in ("tighten_stop", "tighten_and_target") and a.get("new_stop"):
                 ns = float(a["new_stop"])
+                ns, floor_note = _stop_floor(ns, p["price"], (features_for(sym) or {}).get("atr"))
+                if floor_note:
+                    reason += " " + floor_note
                 if (cur_stop is None or ns > cur_stop) and ns < p["price"] - _cushion(p["price"]):
                     new_stop = ns
                 else:

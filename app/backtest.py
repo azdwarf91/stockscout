@@ -132,6 +132,45 @@ def simulate_plan(bars, i, plan):
     return (bars["c"][last] - entry) / risk, "time"
 
 
+DYN_HOLD = 63          # live positions have no time limit; give the moving-stop rules up to ~3 months
+DYN_RULES = [
+    ("fixed", "Fixed stop and 2:1 target (no moves)", dict(be=None, trail=False, target=True)),
+    ("live", "Live rules: breakeven at +1R (intraday), trail after +1.5R, target", dict(be="intraday", trail=True, target=True)),
+    ("be_close", "Breakeven only after a CLOSE above +1R, trail, target", dict(be="close", trail=True, target=True)),
+    ("trail_only", "No breakeven; trail after +1.5R, target", dict(be=None, trail=True, target=True)),
+    ("no_target", "Breakeven on close + trail, NO target (let winners run)", dict(be="close", trail=True, target=False)),
+]
+DYN_FOR = ("current", "mom_trend_cap7", "gap_drift_trend")
+
+
+def simulate_dynamic(bars, i, stop, target, atr, be=None, trail=False, use_target=True, hold=DYN_HOLD):
+    """Like the live exit manager: buy at the close of day i; each day check the stop (first) and the
+    target; after the day, move the stop to breakeven (intraday high or close above +1R) and trail it
+    2.5 average daily ranges under the highest high once +1.5R is reached. Stop moves apply from the
+    next day. Returns (R, days held) or None."""
+    entry = bars["c"][i]
+    risk = entry - stop
+    if risk <= 0:
+        return None
+    tgt = target if use_target else None
+    hi = entry
+    last = min(i + hold, len(bars["c"]) - 1)
+    for k in range(i + 1, last + 1):
+        o, h, lo, c = bars["o"][k], bars["h"][k], bars["l"][k], bars["c"][k]
+        if lo <= stop:
+            return (min(o, stop) - entry) / risk, k - i
+        if tgt is not None and h >= tgt:
+            return (max(o, tgt) - entry) / risk, k - i
+        hi = max(hi, h)
+        if be == "intraday" and hi >= entry + risk:
+            stop = max(stop, entry)
+        elif be == "close" and c >= entry + risk:
+            stop = max(stop, entry)
+        if trail and atr and hi >= entry + 1.5 * risk:
+            stop = max(stop, hi - 2.5 * atr)
+    return (bars["c"][last] - entry) / risk, last - i
+
+
 # ------------------------------------------------------------------ versions to compare
 def _uptrend(f):
     return bool(f["sma200"] and f["sma50"] and f["price"] > f["sma200"] and f["sma50"] > f["sma200"])
@@ -298,6 +337,22 @@ def run(data, sectors, years, progress=print):
                                             "ret": float(np.mean([t["ret"] for t in v])),
                                             "win": sum(1 for t in v if t["r"] > 0) / len(v), "n": len(v)}
                                        for ek, v in ex.items()}}
+            if key in DYN_FOR:
+                dyn = {}
+                for r in picks:
+                    pl = levels_cur(r["f"])
+                    for dk, _lbl, o in DYN_RULES:
+                        res = simulate_dynamic(data[r["symbol"]], r["k"], pl["stop"], pl["target"], r["f"].get("atr"),
+                                               be=o["be"], trail=o["trail"], use_target=o["target"])
+                        if res:
+                            d = dyn.setdefault(dk, {"n": 0, "r": 0.0, "win": 0, "scratch": 0, "days": 0, "big": 0})
+                            d["n"] += 1
+                            d["r"] += res[0]
+                            d["win"] += res[0] > 0.05
+                            d["scratch"] += abs(res[0]) <= 0.05
+                            d["big"] += res[0] >= 3
+                            d["days"] += res[1]
+                variants[key]["dyn"] = dyn
         spy_fwd = spy["c"][ri + HOLD] / spy["c"][ri] - 1
         periods.append({
             "date": dt.date.fromordinal(int(day)).isoformat(), "n_eligible": len(rows), "n_ended": sum(1 for r in rows if r["ended"]),
@@ -353,7 +408,7 @@ def summarize(periods, years):
                             if any(p["plan_trades"] for p in sub) else None}
     variants = summarize_variants(P)
     return {
-        "variants": variants, "best": pick_best(variants),
+        "variants": variants, "best": pick_best(variants), "dynamic": summarize_dynamic(P),
         "years": years, "weeks": len(P), "from": P[0]["date"], "to": P[-1]["date"],
         "avg_eligible": int(np.mean([p["n_eligible"] for p in P])),
         "delisted_total": P[0].get("delisted_total", 0),
@@ -403,6 +458,22 @@ def summarize_variants(P):
     return out
 
 
+def summarize_dynamic(P):
+    out = {}
+    for key in DYN_FOR:
+        agg = {}
+        for p in P:
+            v = (p.get("variants") or {}).get(key)
+            for dk, d in ((v or {}).get("dyn") or {}).items():
+                a = agg.setdefault(dk, {"n": 0, "r": 0.0, "win": 0, "scratch": 0, "days": 0, "big": 0})
+                for f in a:
+                    a[f] += d[f]
+        out[key] = {dk: {"n": a["n"], "avg_r": a["r"] / a["n"], "win": a["win"] / a["n"],
+                         "scratch": a["scratch"] / a["n"], "big": a["big"] / a["n"], "days": a["days"] / a["n"]}
+                    for dk, a in agg.items() if a["n"]}
+    return out
+
+
 def pick_best(variants):
     """Best = highest average edge over the S&P 500 among versions that beat it in BOTH halves of the
     period and did not fall much further than the S&P at their worst. None if nothing qualifies."""
@@ -440,6 +511,31 @@ def verdict(top, spy, uni, beat, plan_r, mid, bottom):
 
 
 # ------------------------------------------------------------------ report
+def dynamic_html(s):
+    D = s.get("dynamic") or {}
+    if not any(D.values()):
+        return ""
+    labels = {k: l for k, l, *_ in VARIANTS}
+    blocks = ""
+    for key, rules in D.items():
+        if not rules:
+            continue
+        best = max(rules, key=lambda dk: rules[dk]["avg_r"])
+        rows = "".join(
+            f"<tr{' style=\"background:#eaf6ee\"' if dk == best else ''}><td>{html.escape(lbl)}</td>"
+            f"<td>{rules[dk]['avg_r']:+.2f}R</td><td>{rules[dk]['win'] * 100:.0f}%</td>"
+            f"<td>{rules[dk]['scratch'] * 100:.0f}%</td><td>{rules[dk]['big'] * 100:.1f}%</td>"
+            f"<td>{rules[dk]['days']:.0f}</td><td>{rules[dk]['n']}</td></tr>"
+            for dk, lbl, _o in DYN_RULES if dk in rules)
+        blocks += f"""<h3 style="margin:14px 0 4px">Picks from: {html.escape(labels.get(key, key))}</h3>
+<table><tr><th>Exit rule</th><th>Avg result</th><th>Wins</th><th>Break-even exits</th><th>Big wins (3R+)</th>
+<th>Avg days held</th><th>Trades</th></tr>{rows}</table>"""
+    return f"""<h2>Moving-stop rules (the live exit manager), held up to 3 months</h2>
+<p class="m">The live system moves stops as a trade works: to breakeven at +1R, then trailing 2.5 average daily
+ranges under the high after +1.5R. These tables replay those rules on the same picks. "Break-even exits" are trades
+closed within ±0.05R, usually by a breakeven stop. The highlighted row has the best average result.</p>{blocks}"""
+
+
 def variants_html(s):
     V = s.get("variants") or []
     if not V:
@@ -475,6 +571,7 @@ average monthly gain above the S&amp;P 500. The two halves check it was not luck
 <th>Growth of $1</th><th>Worst drop</th><th>Volatility</th><th>Picks that later stopped trading</th></tr>{rows}
 <tr><td>S&amp;P 500 (SPY)</td><td>{pct(s['avg_month']['spy'])}</td><td>–</td><td>–</td><td>–</td>
 <td>{pct(s['compound']['spy'], 0)}</td><td>{pct(s['compound']['spy_maxdd'], 0)}</td><td>–</td><td>–</td></tr></table>
+{dynamic_html(s)}
 <h2>Which exits work best?</h2>
 <p class="m">Each version's picks traded with different stop/target rules, held at most a month. Each cell shows the
 average result in R (what matters with 2%-risk sizing), the average % gain per trade, and the win rate.</p>
