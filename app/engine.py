@@ -210,8 +210,46 @@ class Engine:
             s = x.get("symbol")
             if s and s not in e:
                 e[s] = x.get("date") + (" (%s)" % x["hour"].upper() if x.get("hour") else "")
+        # holdings and waiting orders matter most, and their next report is often more than 30 days
+        # out: look each one up further ahead, and estimate it from the last report if still unknown
+        for s in self._earnings_watch():
+            if s in e:
+                continue
+            try:
+                d = self._earnings_for(s)
+                if d:
+                    e[s] = d
+            except Exception as ex:
+                log.info("earnings lookup %s: %s", s, ex)
         self.earnings = e
         self.earnings_at = now_utc()
+
+    def _earnings_watch(self):
+        if not (config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return []
+        try:
+            pf = trading.portfolio(self.alpaca)
+            return sorted({p["symbol"] for p in pf["positions"]} | {o["symbol"] for o in pf.get("pending") or []})
+        except Exception:
+            return []
+
+    def _earnings_for(self, sym):
+        """Next earnings date for one stock: Finnhub up to 120 days out; otherwise an estimate of one
+        quarter (91 days) after the last earnings release (SEC 8-K item 2.02)."""
+        cal = self.finnhub.earnings_calendar(120, symbol=sym) or []
+        dates = sorted(x.get("date") for x in cal if x.get("date") and (x.get("symbol") or sym) == sym)
+        if dates:
+            x = next(c for c in cal if c.get("date") == dates[0])
+            return dates[0] + (" (%s)" % x["hour"].upper() if x.get("hour") else "")
+        f8 = [f for f in (self.sec.recent_filings(sym, days=130, forms=("8-K",)) or [])
+              if "2.02" in str(f.get("items") or "")]
+        if f8:
+            last = dt.date.fromisoformat(f8[0]["date"][:10])
+            est = last + dt.timedelta(days=91)
+            while est <= dt.date.today():
+                est += dt.timedelta(days=91)
+            return f"{est.isoformat()} (estimated: about one quarter after the {last.isoformat()} report; not confirmed)"
+        return None
 
     def earnings_soon(self, days=7):
         today = dt.date.today()
@@ -682,7 +720,8 @@ class Engine:
         if is_open and self._minutes_since("last_exit_check") >= config.SCAN_MINUTES:
             if self._minutes_since("last_scan") >= 5:
                 self.feat_cache = {}      # stale: recompute from fresh snapshots
-            acted = exits.run_rules(self.alpaca, self.features_for, self.earnings)
+            acted = exits.run_rules(self.alpaca, self.features_for,   # estimated dates are too rough for rules
+                                    {k: v for k, v in self.earnings.items() if "estimated" not in v})
             for d in getattr(exits.run_rules, "last_details", []):
                 parts = []
                 if d["stop"][0] != d["stop"][1]:

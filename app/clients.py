@@ -270,10 +270,13 @@ class Finnhub:
         j = self._call("/stock/insider-transactions", symbol=symbol, **{"from": fr})
         return (j or {}).get("data") or []
 
-    def earnings_calendar(self, days_ahead=30):
+    def earnings_calendar(self, days_ahead=30, symbol=None):
         fr = dt.date.today()
         to = fr + dt.timedelta(days=days_ahead)
-        j = self._call("/calendar/earnings", **{"from": fr.isoformat(), "to": to.isoformat()})
+        params = {"from": fr.isoformat(), "to": to.isoformat()}
+        if symbol:
+            params["symbol"] = symbol
+        j = self._call("/calendar/earnings", **params)
         return (j or {}).get("earningsCalendar") or []
 
 
