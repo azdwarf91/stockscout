@@ -79,6 +79,12 @@ POSITION_REVIEW_TIME_ET = _s("POSITION_REVIEW_TIME_ET", "15:00")      # 12:00pm 
 # Early review: if a holding is down this much on the day (after the first 15 minutes), Claude
 # reviews positions right away instead of waiting for the afternoon (once a day)
 EARLY_REVIEW_DROP_PCT = _f("EARLY_REVIEW_DROP_PCT", 5.0)
+# Cost savings when nothing new fits the account (cash or risk room used up):
+# the morning review only checks waiting pullback orders, with a cheaper model and fewer searches,
+# and the AI top 10 refreshes once a day instead of every AI_REFRESH_MINUTES.
+LIGHT_REVIEW_MODEL = _s("LIGHT_REVIEW_MODEL", "claude-sonnet-5-5")
+LIGHT_REVIEW_SEARCHES = int(_f("LIGHT_REVIEW_SEARCHES", 2))
+SAVE_WHEN_FULL = _s("SAVE_WHEN_FULL", "true").lower() in ("1", "true", "yes")
 POSITION_REVIEW_MODEL = _s("POSITION_REVIEW_MODEL", "claude-sonnet-5-5")
 SWAP_REVIEW_ENABLED = _s("SWAP_REVIEW_ENABLED", "true").lower() in ("1", "true", "yes")
 SWAP_REVIEW_MODEL = _s("SWAP_REVIEW_MODEL", "claude-sonnet-5-5")

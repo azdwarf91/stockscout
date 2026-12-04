@@ -5,7 +5,7 @@ import json
 import logging
 import re
 
-from . import clients, compare, config, exits, toppick, trading
+from . import clients, compare, config, exits, sizing, toppick, trading
 
 log = logging.getLogger("swaps")
 
@@ -47,6 +47,9 @@ numbers that made it lose (or win): e.g. "PLMR has 2.0:1 from today vs 1.2:1 for
 - Mention the holding's latest earnings or guidance if the research has it; never guess.
 - Label anything that is an inference rather than a fact in the data with "(unverified)".
 - The summary must say something specific about each holding, not a generic "all intact".
+- Every alternative listed is affordable for this account after selling the holding; ones that are
+  not (a share costs more than the account can pay, or one share risks too much) are listed in
+  "left_out_too_expensive" and cannot be swap targets.
 
 Use only the data given. Return ONLY JSON:
 {"summary": "one or two sentences overall, specific to each holding",
@@ -91,6 +94,28 @@ def holding_research(engine, positions):
     return out
 
 
+def _swap_budget(pos, snap):
+    """Money and risk available if this holding were sold: its sale value plus free cash, and the
+    per-trade risk budget limited by the total-risk room that selling it would free."""
+    eq = snap["equity"] or 0
+    free = snap["cash"] - snap["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
+    stop = (pos.get("stop") or {}).get("price")
+    hold_risk = max(0.0, pos["avg"] - stop) * pos["qty"] if stop else 0.10 * pos["avg"] * pos["qty"]
+    cash = pos["qty"] * pos["price"] + max(free, 0)
+    room = eq * config.MAX_TOTAL_RISK_PCT / 100 - (snap["open_risk"] - hold_risk)
+    risk = min(eq * config.RISK_PER_TRADE_PCT / 100, room)
+    return cash, risk
+
+
+def _affordable(cand, cash, risk):
+    """Could the account buy at least one share of this candidate after the sale, within risk limits?"""
+    price = cand.get("price")
+    if not price or price > cash:
+        return False
+    stop = cand.get("stop")
+    return not stop or price - stop <= risk
+
+
 def review(engine, runner=None):
     runner = runner or clients.claude
     pf = trading.portfolio(engine.alpaca)
@@ -99,6 +124,18 @@ def review(engine, runner=None):
         r = recs.get(p["symbol"], {})
         p["gain_R"] = (p["price"] - p["avg"]) / r["R"] if r.get("R") else None
     sets = compare.build(engine, pf["positions"])
+    # only alternatives the account could actually buy after selling the holding
+    snap = sizing.account_snapshot(pf)
+    pos_by = {p["symbol"]: p for p in pf["positions"]}
+    too_big = {}
+    for c in sets:
+        pos = pos_by.get(c["symbol"])
+        if not pos:
+            continue
+        cash, risk = _swap_budget(pos, snap)
+        keep = [a for a in c["candidates"] if _affordable(a, cash, risk)]
+        too_big[c["symbol"]] = [a["symbol"] for a in c["candidates"] if a not in keep]
+        c["candidates"] = keep
     research = holding_research(engine, pf["positions"]) if sets else {}
     if not sets:
         return {"at": _now(), "summary": "No holdings to review.", "holdings": []}
@@ -115,7 +152,8 @@ def review(engine, runner=None):
                  thesis_at_buy=(rec.get("plan_at_buy") or {}).get("thesis"), flags=rec.get("flags"), news_7d=news,
                  research=research.get(sym))
         item = {"holding": h, "alternatives": [{k: _r(a.get(k)) for k in SLIM if a.get(k) is not None}
-                                               for a in c["candidates"]]}
+                                               for a in c["candidates"]],
+                "left_out_too_expensive": too_big.get(sym, [])}
         items.append(item)
         inputs[sym] = item
     if not any(i["alternatives"] for i in items):

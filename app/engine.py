@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from . import ai, alerts, config, exits, scorecard, scoring, swaps, toppick, tracker, trading
+from . import ai, alerts, config, exits, scorecard, scoring, sizing, swaps, toppick, tracker, trading
 from .clients import SEC, Alpaca, Finnhub
 
 log = logging.getLogger("engine")
@@ -526,6 +526,9 @@ class Engine:
         deep = toppick.gather(deep_syms, self.history,
                               self.alpaca, self.finnhub, self.sec, self.etf_feat, self.spy_feat)
         kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
+        if not items and config.SAVE_WHEN_FULL:
+            # nothing new fits: only the waiting pullback orders need a look, so use the cheaper check
+            kwargs.update(model=config.LIGHT_REVIEW_MODEL, max_searches=config.LIGHT_REVIEW_SEARCHES)
         res = toppick.run_plan(items, by_sym, deep, self.state.get("spy"), self.state.get("market_note", ""),
                                regime=(self.state.get("regime") or {}).get("level"), waiting=waiting,
                                holdings=self._holdings_brief(pf), **kwargs)
@@ -642,6 +645,25 @@ class Engine:
         except Exception as e:
             log.info("features_for %s: %s", sym, e)
             return None
+
+    def _ai_ran_today(self):
+        last = self.meta.get("last_ai")
+        if not last:
+            return False
+        try:
+            return dt.datetime.fromisoformat(last).astimezone(ET).date() == dt.datetime.now(ET).date()
+        except ValueError:
+            return False
+
+    def _nothing_fits(self):
+        """True when the Buy plan has no room for any new stock (cash or risk room used up)."""
+        if not (config.SAVE_WHEN_FULL and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return False
+        try:
+            pf = trading.portfolio(self.alpaca)
+            return not sizing.buy_plan(pf, self.get_state(), self.profiles)["items"]
+        except Exception:
+            return False
 
     def _early_review_reason(self, now_et):
         """A holding down EARLY_REVIEW_DROP_PCT or more today, 15+ minutes after the open."""
@@ -961,6 +983,9 @@ class Engine:
             ai_due = self.force_ai or self.state.get("picks_source") != "ai" or \
                      (is_open and self._minutes_since("last_ai_attempt") >= config.AI_REFRESH_MINUTES) or \
                      (not is_open and self.meta.get("post_close_ai_due"))
+            if ai_due and not self.force_ai and self.state.get("picks_source") == "ai" and is_open and \
+                    self._ai_ran_today() and self._nothing_fits():
+                ai_due = False          # account full: one AI top 10 a day is enough (saves cost)
             if ai_due and self._minutes_since("last_ai_attempt") >= 5:
                 self.force_ai = False
                 self.meta["post_close_ai_due"] = False

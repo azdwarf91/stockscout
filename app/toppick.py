@@ -331,7 +331,7 @@ def apply_guardrails(dec, plan, price, atr, wait_limit=None):
 
 
 def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None, waiting=None,
-             holdings=None):
+             holdings=None, model=None, max_searches=None):
     """items: Buy plan rows (symbol, shares, dollars, risk, entry, stop, target...)."""
     runner = runner or clients.claude
     cands = []
@@ -347,12 +347,13 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
                "your_holdings": holdings or [], "waiting_orders": waiting or []}
     tools = None
     if config.TOP_PICK_WEB_SEARCH:
-        tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": config.WEB_SEARCH_MAX_USES}]
+        tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search",
+                  "max_uses": max_searches or config.WEB_SEARCH_MAX_USES}]
     system = PLAN_SYSTEM.replace("{min_rr}", f"{config.MIN_REWARD_RISK:g}").replace(
         "{min_atr}", f"{config.MIN_STOP_ATR:g}")
     text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
-                               max_tokens=10000, model=config.TOP_PICK_MODEL, tools=tools, return_meta=True)
+                               max_tokens=10000, model=model or config.TOP_PICK_MODEL, tools=tools, return_meta=True)
     data = _extract_json(text)
     by_item = {it["symbol"]: it for it in items}
     stocks = []
@@ -427,4 +428,4 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
     if not stocks and not wdec and items:
         raise ValueError("plan review returned no usable stocks")
     return {"summary": data.get("summary", ""), "stocks": stocks, "waiting_decisions": wdec, "sources": meta.get("citations", [])[:10],
-            "searches": meta.get("queries", []), "usage": usage, "model": config.TOP_PICK_MODEL}
+            "searches": meta.get("queries", []), "usage": usage, "model": model or config.TOP_PICK_MODEL}
