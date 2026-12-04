@@ -178,6 +178,12 @@ PAUSE_TEXT = ("The S&P 500 is in a downtrend, so new buys are paused and the pla
               "the market recovers.")
 
 
+def _today_et():
+    # the review is dated in New York time; the server clock is UTC, which flips to "tomorrow" at 4pm PT
+    from zoneinfo import ZoneInfo
+    return dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+
+
 def buy_plan(pf, state, profiles=None):
     """The best set of new positions the account can open right now: Top Pick first, then the top 10
     in rank order, each sized with the normal rules after subtracting what earlier picks use.
@@ -205,8 +211,9 @@ def buy_plan(pf, state, profiles=None):
                       "sector": p.get("sector"), "name": p.get("name")})
 
     rv_all = state.get("plan_review") or {}
-    today = dt.date.today().isoformat()
+    today = _today_et()
     review = {x["symbol"]: x for x in (rv_all.get("stocks") or [])} if rv_all.get("date") in (None, today) else {}
+    has_rv = bool(rv_all.get("at")) and rv_all.get("date") in (None, today)   # today's review, even if it had no stocks
     free0 = snap["cash"] - snap["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
     room0 = eq * config.MAX_TOTAL_RISK_PCT / 100 - snap["open_risk"]
     if eq <= 0:
@@ -266,8 +273,8 @@ def buy_plan(pf, state, profiles=None):
                 eq * config.MAX_TOTAL_RISK_PCT / 100 - sim["open_risk"] < 0.5:
             break
     leftover = sim["cash"] - sim["pending_cost"] - eq * config.CASH_RESERVE_PCT / 100
-    return {"review_at": rv_all.get("at") if review else None, "review_summary": rv_all.get("summary") if review else None,
-            "review_sources": rv_all.get("sources") if review else None,
+    return {"review_at": rv_all.get("at") if has_rv else None, "review_summary": rv_all.get("summary") if has_rv else None,
+            "review_sources": rv_all.get("sources") if has_rv else None,
             "free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2), "items": items,
             "skipped": skipped, "leftover_cash": round(max(leftover, 0), 2),
             "risk_after": round(sim["open_risk"], 2), "equity": eq,
@@ -276,6 +283,7 @@ def buy_plan(pf, state, profiles=None):
 
 
 def _fill_plan(order, held, used_sectors, review, snap, eq, free0, room0, rv_all):
+    has_rv = bool(rv_all.get("at")) and rv_all.get("date") in (None, _today_et())
     """Fill the total risk budget in rank order: each stock gets as many shares as fit under the
     per-stock risk limit (halved if earnings fall inside its holding window), the one-stock limit,
     the remaining total risk room and the free cash. Then the next stock."""
@@ -347,8 +355,8 @@ def _fill_plan(order, held, used_sectors, review, snap, eq, free0, room0, rv_all
             used_sectors.add(c["sector"])
         if cash_left < 1 or risk_left < 0.5:
             break
-    return {"review_at": rv_all.get("at") if review else None, "review_summary": rv_all.get("summary") if review else None,
-            "review_sources": rv_all.get("sources") if review else None, "mode": "fill",
+    return {"review_at": rv_all.get("at") if has_rv else None, "review_summary": rv_all.get("summary") if has_rv else None,
+            "review_sources": rv_all.get("sources") if has_rv else None, "mode": "fill",
             "free_cash": round(max(free0, 0), 2), "risk_room": round(max(room0, 0), 2), "items": items,
             "skipped": skipped, "leftover_cash": round(max(cash_left, 0), 2),
             "risk_after": round(snap["open_risk"] + (room0 - risk_left), 2), "equity": eq,

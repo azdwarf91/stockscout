@@ -75,7 +75,10 @@ BIG_ORDER_WARN_PCT = _f("BIG_ORDER_WARN_PCT", 25)   # warn (not block) above thi
 # --- Exit manager ---
 EXIT_MANAGER_ENABLED = _s("EXIT_MANAGER_ENABLED", "true").lower() in ("1", "true", "yes")
 POSITION_REVIEW_ENABLED = _s("POSITION_REVIEW_ENABLED", "true").lower() in ("1", "true", "yes")
-POSITION_REVIEW_TIME_ET = _s("POSITION_REVIEW_TIME_ET", "12:00")      # 9:00am PT
+POSITION_REVIEW_TIME_ET = _s("POSITION_REVIEW_TIME_ET", "15:00")      # 12:00pm PT, an hour before the close
+# Early review: if a holding is down this much on the day (after the first 15 minutes), Claude
+# reviews positions right away instead of waiting for the afternoon (once a day)
+EARLY_REVIEW_DROP_PCT = _f("EARLY_REVIEW_DROP_PCT", 5.0)
 POSITION_REVIEW_MODEL = _s("POSITION_REVIEW_MODEL", "claude-sonnet-5-5")
 SWAP_REVIEW_ENABLED = _s("SWAP_REVIEW_ENABLED", "true").lower() in ("1", "true", "yes")
 SWAP_REVIEW_MODEL = _s("SWAP_REVIEW_MODEL", "claude-sonnet-5-5")

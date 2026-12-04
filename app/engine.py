@@ -643,6 +643,19 @@ class Engine:
             log.info("features_for %s: %s", sym, e)
             return None
 
+    def _early_review_reason(self, now_et):
+        """A holding down EARLY_REVIEW_DROP_PCT or more today, 15+ minutes after the open."""
+        if now_et.hour * 60 + now_et.minute < 9 * 60 + 45 or config.EARLY_REVIEW_DROP_PCT <= 0:
+            return None
+        try:
+            pos = trading.portfolio(self.alpaca)["positions"]
+        except Exception:
+            return None
+        hits = [p for p in pos if (p.get("day_pct") or 0) * 100 <= -config.EARLY_REVIEW_DROP_PCT]
+        if not hits:
+            return None
+        return ", ".join(f"{p['symbol']} is down {abs(p['day_pct']) * 100:.1f}% today" for p in hits)
+
     def manage_exits(self, is_open):
         if is_open and self._minutes_since("last_exit_check") >= config.SCAN_MINUTES:
             if self._minutes_since("last_scan") >= 5:
@@ -674,11 +687,20 @@ class Engine:
             return
         now_et = dt.datetime.now(ET)
         hh, mm = (int(x) for x in config.POSITION_REVIEW_TIME_ET.split(":"))
+        today = now_et.date().isoformat()
         due = (is_open and now_et.hour * 60 + now_et.minute >= hh * 60 + mm and
-               self.meta.get("review_done") != now_et.date().isoformat())
-        if due or self.force_review:
+               self.meta.get("review_done") != today)
+        early = None
+        if not due and is_open and self.meta.get("early_review") != today and self.meta.get("review_done") != today:
+            early = self._early_review_reason(now_et)
+        if due or self.force_review or early:
             self.force_review = False
-            self.meta["review_done"] = now_et.date().isoformat()
+            if due:
+                self.meta["review_done"] = today        # only the scheduled run counts as the daily review
+            if early:
+                self.meta["early_review"] = today
+                alerts.send("Early position review", f"{early}. Claude is reviewing your positions now "
+                            "instead of waiting for the afternoon.", tags=["warning"])
             self._save_json("meta.json", self.meta)
             self._status(review_running=True, review_queued=False)
             try:
