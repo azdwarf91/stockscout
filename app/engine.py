@@ -871,7 +871,9 @@ class Engine:
                      scan_minutes=config.SCAN_MINUTES, ai_minutes=config.AI_REFRESH_MINUTES,
                      ai_enabled=bool(config.ANTHROPIC_API_KEY),
                      top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.TOP_PICK_MODEL,
-                     web_search=config.TOP_PICK_WEB_SEARCH)
+                     web_search=config.TOP_PICK_WEB_SEARCH, reviews_max=config.TOP_PICK_MAX_PER_DAY,
+                     reviews_today=(self.meta.get("top_pick_runs") or {}).get(
+                         dt.datetime.now(ET).date().isoformat(), 0))
 
         if config.TRADING_ENABLED and config.ALPACA_KEY_ID:
             try:
