@@ -431,6 +431,7 @@ function renderTopPick(s) {
   $("bpstatus").innerHTML = pbusy || [
     lastRv ? `${justNow(lastRv) ? '<span class="busy done">✓</span> ' : ""}Last reviewed: <b>${new Date(lastRv).toLocaleString([], {weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})}</b>` : "Not reviewed yet",
     st.reviews_max ? `${st.reviews_today || 0} of ${st.reviews_max} reviews used today` : "",
+    nextReviewText(st, lastRv),
     noteRecent ? `<span class="msg-warn">${esc(st.top_pick_note)}</span>` : ""].filter(Boolean).join(" · ");
   if (!tp) {
     $("toppick").innerHTML = `<div class="empty">${st.top_pick_running ? "Deep review running now (2–5 minutes)…" :
@@ -741,6 +742,20 @@ function trackHtml(t) {
     <div class="note" style="margin-bottom:6px">Every recommendation, bought or not, checked ${t.hold_days} trading days (about a month) later against the S&amp;P 500.
     The question: does BUY NOW beat SKIP and the plain math screen, and beat the S&amp;P? ${anyDone ? "" : "<b>First results arrive about a month after the first recommendation.</b>"} Updated after each close.</div>
     <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${recent}`;
+}
+
+function nextReviewText(st, lastRv) {
+  // When the last review was on an earlier day, say when the next automatic one runs.
+  const slot = (st.top_pick_times || [])[0];
+  if (!slot) return "";
+  const etNow = new Date(new Date().toLocaleString("en-US", {timeZone: "America/New_York"}));
+  const etToday = etNow.toDateString();
+  const lastEt = lastRv ? new Date(new Date(lastRv).toLocaleString("en-US", {timeZone: "America/New_York"})).toDateString() : null;
+  if (lastEt === etToday) return "";
+  const [hh, mm] = slot.split(":").map(Number);
+  const weekday = etNow.getDay() >= 1 && etNow.getDay() <= 5;
+  const before = etNow.getHours() * 60 + etNow.getMinutes() < hh * 60 + mm;
+  return `next automatic review: <b>${weekday && before ? "today" : "next market morning"} at ${esc(etToLocal(slot))}</b>`;
 }
 
 function sizeLine(z, best) {
