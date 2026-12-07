@@ -63,9 +63,21 @@ def set_auto(symbol, on):
 
 
 def horizon_days(text):
-    """'3-8 weeks' -> 56, '2-5 weeks' -> 35, 'days' -> 10; default 42."""
+    """'3-8 weeks' -> 56, '2-5 weeks' -> 35, '10 days' -> 10, '1-2 months' -> 60; default 42.
+    Only numbers attached to a time unit count, so a date in the text ('exit before 2027-02-11
+    earnings') is ignored."""
     if not text:
         return 42
+    m = re.search(r"(\d{1,3})(?:\s*(?:-|–|to)\s*(\d{1,3}))?\s*(day|week|month)", text.lower())
+    if not m:
+        return 42
+    hi = int(m.group(2) or m.group(1))
+    unit = m.group(3)
+    if unit == "month":
+        return hi * 30
+    if unit == "week":
+        return hi * 7
+    return max(hi, 3)
     nums = [int(x) for x in re.findall(r"\d+", text)]
     hi = max(nums) if nums else 6
     t = text.lower()
