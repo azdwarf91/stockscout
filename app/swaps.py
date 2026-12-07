@@ -47,6 +47,15 @@ numbers that made it lose (or win): e.g. "PLMR has 2.0:1 from today vs 1.2:1 for
 - Mention the holding's latest earnings or guidance if the research has it; never guess.
 - Label anything that is an inference rather than a fact in the data with "(unverified)".
 - The summary must say something specific about each holding, not a generic "all intact".
+- Every alternative listed passes the same buy rules as the Buy plan at its buy_limit (reward:risk \
+of at least the minimum, stop not too tight); rr_at_buy is its reward:risk at that price. A swap buys \
+at buy_limit (a limit order slightly below today's price when today's price fails the rule). Stocks \
+that fail are listed in "left_out_fails_buy_rules" and cannot be swap targets.
+- A holding near its target is the plan WORKING, not a weakness: its reward:risk from today is low \
+because most of the move has happened. Do not swap a holding for that reason alone. Swap only if \
+its thesis is weakening (trend breaking, its watch level threatened, negative news or filings, \
+dead money) AND the alternative is clearly better. A holding bought in the last 5 trading days \
+needs a broken or weakening thesis to be swapped; switching costs and chasing outweigh small edges.
 - Every alternative listed is affordable for this account after selling the holding; ones that are
   not (a share costs more than the account can pay, or one share risks too much) are listed in
   "left_out_too_expensive" and cannot be swap targets.
@@ -58,7 +67,8 @@ Use only the data given. Return ONLY JSON:
    "best_alternative": "TICKER: one line on why it lost (or won), with numbers",
    "holding_outlook": "one line", "candidate_edge": "one line, only for swaps"}]}"""
 
-SLIM = ("symbol", "name", "sector", "source", "reviewed", "price", "score", "upside", "downside", "rr_now",
+SLIM = ("symbol", "name", "sector", "source", "reviewed", "price", "buy_limit", "rr_at_buy", "score", "upside",
+        "downside", "rr_now",
         "r1m", "r3m", "above_50d", "above_200d", "rsi", "atr_pct", "off_high", "earnings", "stop", "target",
         "conviction", "thesis", "analysts", "flags")
 
@@ -107,9 +117,32 @@ def _swap_budget(pos, snap):
     return cash, risk
 
 
+def _apply_buy_rules(cand):
+    """Hold a swap target to the same rules as the Buy plan: stop at least MIN_STOP_ATR daily ranges
+    below the buy price and reward:risk of at least MIN_REWARD_RISK at that price. Buys at today's
+    price if it passes; otherwise at a limit price within 3% below where it does; otherwise not
+    eligible. Sets buy_limit/stop/rr_at_buy on the candidate and returns True if eligible."""
+    price, stop, target = cand.get("price"), cand.get("stop"), cand.get("target")
+    if not (price and stop and target and target > price > stop):
+        return False
+    atr = (cand.get("atr_pct") or 0) * price or None
+    dec, plan, wl, _notes = toppick.apply_guardrails(
+        "buy_now", {"entry_low": price, "entry_high": price, "stop": stop, "target": target}, price, atr)
+    if dec == "buy_now":
+        buy = price
+    elif wl and wl >= 0.97 * price:
+        buy = wl
+    else:
+        return False
+    cand["stop"] = plan["stop"]
+    cand["buy_limit"] = round(buy, 2)
+    cand["rr_at_buy"] = round((target - buy) / (buy - plan["stop"]), 2)
+    return True
+
+
 def _affordable(cand, cash, risk):
     """Could the account buy at least one share of this candidate after the sale, within risk limits?"""
-    price = cand.get("price")
+    price = cand.get("buy_limit") or cand.get("price")
     if not price or price > cash:
         return False
     stop = cand.get("stop")
@@ -127,14 +160,16 @@ def review(engine, runner=None):
     # only alternatives the account could actually buy after selling the holding
     snap = sizing.account_snapshot(pf)
     pos_by = {p["symbol"]: p for p in pf["positions"]}
-    too_big = {}
+    too_big, fails = {}, {}
     for c in sets:
         pos = pos_by.get(c["symbol"])
         if not pos:
             continue
         cash, risk = _swap_budget(pos, snap)
-        keep = [a for a in c["candidates"] if _affordable(a, cash, risk)]
-        too_big[c["symbol"]] = [a["symbol"] for a in c["candidates"] if a not in keep]
+        ok_rules = [a for a in c["candidates"] if _apply_buy_rules(a)]
+        keep = [a for a in ok_rules if _affordable(a, cash, risk)]
+        too_big[c["symbol"]] = [a["symbol"] for a in ok_rules if a not in keep]
+        fails[c["symbol"]] = [a["symbol"] for a in c["candidates"] if a not in ok_rules]
         c["candidates"] = keep
     research = holding_research(engine, pf["positions"]) if sets else {}
     if not sets:
@@ -153,7 +188,8 @@ def review(engine, runner=None):
                  research=research.get(sym))
         item = {"holding": h, "alternatives": [{k: _r(a.get(k)) for k in SLIM if a.get(k) is not None}
                                                for a in c["candidates"]],
-                "left_out_too_expensive": too_big.get(sym, [])}
+                "left_out_too_expensive": too_big.get(sym, []),
+                "left_out_fails_buy_rules": fails.get(sym, [])}
         items.append(item)
         inputs[sym] = item
     if not any(i["alternatives"] for i in items):
@@ -186,6 +222,10 @@ def review(engine, runner=None):
                     "holding_outlook": h.get("holding_outlook", ""),
                     "candidate_edge": h.get("candidate_edge", "") if ok else "",
                     "candidate_reviewed": bool(cand and cand.get("reviewed")),
+                    "swap_plan": ({"limit": cand.get("buy_limit"), "stop": cand.get("stop"),
+                                   "target": cand.get("target"), "rr": cand.get("rr_at_buy"),
+                                   "is_pullback": bool(cand.get("buy_limit") and cand.get("price")
+                                                       and cand["buy_limit"] < cand["price"])} if cand else None),
                     "ai_input": inputs.get(sym)})
     res = {"at": _now(), "summary": data.get("summary", ""), "holdings": out, "usage": usage,
            "model": config.SWAP_REVIEW_MODEL}

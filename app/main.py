@@ -127,6 +127,8 @@ def _portfolio(_):
         pf["sizes"] = {"error": str(e)}
     sw = engine.get_state().get("swaps") or {}
     pf["swaps"] = {k: sw.get(k) for k in ("at", "summary", "model")}
+    pf["swaps"]["plans"] = {h["symbol"]: h.get("swap_plan") for h in sw.get("holdings") or []
+                            if h.get("verdict") == "swap" and h.get("swap_plan")}
     try:
         pf["compare"] = compare.build(engine, pf["positions"])
     except Exception as e:
