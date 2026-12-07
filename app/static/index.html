@@ -590,7 +590,7 @@ async function loadPortfolio() {
       const c = (j.compare || []).find((x) => x.symbol === p.symbol);
       const ai = c && c.ai;
       const rec = !ai ? `<span class="meta" title="Claude hasn't compared this holding yet">–</span>`
-        : ai.verdict === "swap" ? `<span class="rec swap" data-cmp="${esc(p.symbol)}" title="${esc(ai.reason)}">Swap → ${esc(ai.swap_to)}</span>`
+        : ai.verdict === "swap" ? `<span class="rec swap" data-cmp="${esc(p.symbol)}" title="${esc(ai.reason)}"${swStale((j.swaps || {}).at) ? ' style="opacity:.5"' : ""}>Swap → ${esc(ai.swap_to)}${swStale((j.swaps || {}).at) ? " (old)" : ""}</span>`
         : `<span class="rec" data-cmp="${esc(p.symbol)}" style="cursor:pointer" title="${esc(ai.reason)}">Hold</span>`;
       const notes = [...(p.flags || []).map((f) => `<span class="msg-warn">${esc(f)}</span>`),
         p.note ? `${esc(p.note.text)} <span class="meta">(${ago(p.note.at)})</span>` : ""].filter(Boolean).join(" · ");
@@ -657,7 +657,7 @@ async function loadPortfolio() {
       return `<details class="cmp" id="cmp-${esc(c.symbol)}"><summary><b>${esc(c.symbol)}</b> ${label ? "· " + label : "· not checked yet"}</summary>${verdict}${table}</details>`;
     }).join("");
     const swBusy = busy(mg.swaps_queued, mg.swaps_running, sw.at, "comparing your holdings", "1–2 min");
-    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"} · runs automatically each market day after the ${esc(etToLocal(mg.review_time_et || "12:00"))} position review</span></h3>
+    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"}${swStale(sw.at) ? ` · <b style="color:var(--warn,#b45309)">from ${esc(new Date(sw.at).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"}))}, out of date until today's review</b>` : ""} · runs automatically each market day after the ${esc(etToLocal(mg.review_time_et || "12:00"))} position review</span></h3>
       ${swBusy}
       <button class="btn-sm" id="swapcheck" ${mg.swaps_running || mg.swaps_queued ? "disabled" : ""}>${mg.swaps_running ? "Comparing…" : mg.swaps_queued ? "Queued…" : "Ask Claude to compare now"}</button></div>
       ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
@@ -742,6 +742,13 @@ function trackHtml(t) {
     <div class="note" style="margin-bottom:6px">Every recommendation, bought or not, checked ${t.hold_days} trading days (about a month) later against the S&amp;P 500.
     The question: does BUY NOW beat SKIP and the plain math screen, and beat the S&amp;P? ${anyDone ? "" : "<b>First results arrive about a month after the first recommendation.</b>"} Updated after each close.</div>
     <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${recent}`;
+}
+
+function swStale(at) {
+  // a comparison from an earlier New York trading day is out of date
+  if (!at) return false;
+  const ny = (d) => new Date(d.toLocaleString("en-US", {timeZone: "America/New_York"})).toDateString();
+  return ny(new Date(at)) !== ny(new Date());
 }
 
 function nextReviewText(st, lastRv) {
@@ -891,7 +898,7 @@ function sizeFromRisk() {
 }
 
 let tdWaitUntil = null;
-function openTrade(sym, budget, planQty, pullback) {
+function openTrade(sym, budget, planQty, pullback, swapPlan) {
   tdCtx = sym ? findCtx(sym) : null;
   $("tdSym").value = sym || "";
   $("tdSym").readOnly = !!sym;
@@ -922,6 +929,11 @@ function openTrade(sym, budget, planQty, pullback) {
     document.querySelector('input[name="tdEntry"][value="wait"]').checked = true;
     $("tdPlan").insertAdjacentHTML("beforeend", `<div class="msg-ok">Claude's pullback price: ${money(pullback.limit)}. The order only fills if the price comes down to it.</div>`);
     refreshSize();
+  }
+  if (swapPlan && swapPlan.limit) {
+    // the swap's own levels: same rules as the Buy plan (min reward:risk at this price, stop floor)
+    $("tdLimit").value = r2(swapPlan.limit); $("tdStop").value = r2(swapPlan.stop); $("tdTarget").value = r2(swapPlan.target);
+    $("tdPlan").insertAdjacentHTML("beforeend", `<div class="msg-ok">Swap plan: buy at ${money(swapPlan.limit)}${swapPlan.is_pullback ? " (a little below today's price, so reward:risk meets the minimum; it fills only if the price dips to it)" : ""} · stop ${money(swapPlan.stop)} · target ${money(swapPlan.target)} · reward:risk ${swapPlan.rr}:1</div>`);
   }
   if (budget) refreshSize();
   if (budget && num("tdLimit")) {
@@ -1015,7 +1027,8 @@ document.addEventListener("click", async (e) => {
     if (j.ok === false) { if (j.pin_required) tradePin = ""; alert(j.error); t.disabled = false; t.textContent = "Swap…"; return; }
     await loadPortfolio();
     if (!j.sold) { alert(`Sell order for ${p.symbol} is placed${j.market_open ? " but hasn't filled yet" : " and will fill at the open"}. Open the ${t.dataset.to} buy form once it has.`); return; }
-    openTrade(t.dataset.to, Math.min(p.value, j.cash));   // size to the money the sale freed up
+    const sp = ((port.swaps || {}).plans || {})[p.symbol];
+    openTrade(t.dataset.to, Math.min(p.value, j.cash), null, null, sp);   // size to the money the sale freed up
     return;
   }
   if (t.dataset.trade) return openTrade(t.dataset.trade, null, t.dataset.qty ? Number(t.dataset.qty) : null);
