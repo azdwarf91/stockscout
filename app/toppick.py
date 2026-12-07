@@ -244,6 +244,12 @@ or the bottom of the buy zone) and wait_days (1-5 trading days the idea stays va
 can leave a limit order there. If the wait is about an event or confirmation rather than price, \
 leave wait_limit null.
 
+Candidates with "only_if_cancel" are affordable only if the listed waiting order(s) are canceled: the \
+cash those orders hold is what would pay for them. Weigh them against keeping the order: a stock that \
+passes the rules and can be bought NOW is usually better than an order that may never fill. If one is \
+clearly better, say buy_now for it AND cancel that waiting order (reason: "replaced by <TICKER>"). \
+Otherwise keep the order and say wait or skip for the candidate.
+
 "waiting_orders" lists pullback limit orders the investor already placed from earlier reviews. For \
 each, decide "keep" or "cancel" (cancel if the story has changed: bad news, earnings now too close, \
 trend broken, or the setup is no longer attractive).
@@ -339,6 +345,8 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
         p = picks_by_sym.get(it["symbol"], {})
         c = _candidate(p, deep) if p else {"symbol": it["symbol"], "deep": deep.get(it["symbol"], {})}
         c["position"] = {k: it.get(k) for k in ("shares", "dollars", "risk", "pct_equity")}
+        if it.get("only_if_cancel"):
+            c["only_if_cancel"] = it["only_if_cancel"]
         c["plan"] = {"entry_low": it.get("entry_low"), "entry_high": it.get("entry"), "stop": it.get("stop"),
                      "target": it.get("target")}
         cands.append(c)

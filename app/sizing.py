@@ -135,6 +135,16 @@ def suggest(snap, cand, regime=None, sectors=None, today=None):
     return out
 
 
+def too_expensive(snap, plan):
+    """True when this account could never hold even one share within its rules, whatever else it
+    owns: one share risks more than the per-trade limit, or costs more than the one-stock limit."""
+    eq = snap.get("equity") or 0
+    eh, stop = plan.get("entry_high"), plan.get("stop")
+    if not (eq and eh and stop and eh > stop):
+        return False
+    return (eh - stop) > eq * config.RISK_PER_TRADE_PCT / 100 or eh > eq * config.MAX_POSITION_PCT / 100
+
+
 def suggest_all(pf, state, profiles=None):
     """Suggestions for the Top Pick and each top-10 stock, plus the best one that fits."""
     snap = account_snapshot(pf)
@@ -150,6 +160,7 @@ def suggest_all(pf, state, profiles=None):
             "conviction": p.get("conviction"), "earnings": p.get("earnings"),
             "top_pick": tp.get("decision") == "buy" and tp.get("symbol") == p["symbol"],
             "horizon_days": _hz(p.get("horizon")), "sector": p.get("sector"), "reviewed": True}, regime, sectors)
+        out[p["symbol"]]["too_expensive"] = too_expensive(snap, plan)
     if tp.get("decision") == "buy" and tp.get("symbol") and tp["symbol"] not in out:
         plan = tp.get("plan") or {}
         out[tp["symbol"]] = suggest(snap, {
@@ -176,6 +187,29 @@ PAUSE_TEXT = ("The S&P 500 is in a downtrend, so new buys are paused and the pla
               "backtest, buys made in downtrend weeks lost money on average (-0.24R per trade), the worst of any "
               "market condition. Your current positions keep their stops. Buying resumes automatically when "
               "the market recovers.")
+
+
+def rule_check(c, plan):
+    """Before Claude has reviewed a stock today, hold it to the same rules the review enforces:
+    stop at least MIN_STOP_ATR daily ranges below the buy price, and reward:risk of at least
+    MIN_REWARD_RISK at the buy price. Returns (review-like dict or None, plan, skip_reason)."""
+    from . import toppick
+    price = c.get("price") or plan.get("entry_high")
+    atr = (c.get("atr_pct") or 0) * (price or 0) or None
+    if not (price and plan.get("entry_high") and plan.get("stop") and plan.get("target")):
+        return None, plan, None
+    dec, newplan, wl, notes = toppick.apply_guardrails("buy_now", plan, price, atr)
+    if not notes:
+        return None, newplan, None
+    if dec == "wait":
+        if not wl:
+            return None, newplan, "fails the reward:risk rule and no sensible pullback price"
+        until = toppick.wait_expiry_date(3, c.get("earnings"), dt.date.today())
+        return ({"decision": "wait", "rule": True, "wait_limit": wl, "wait_until": until.isoformat() if until else None,
+                 "wait_for": f"a pullback to ${wl:.2f} (rule, before Claude's review)",
+                 "headline": " ".join(notes), "plan": newplan, "plan_source": "rules"}, newplan, None)
+    return ({"decision": "buy_now", "rule": True, "headline": " ".join(notes), "plan": newplan,
+             "plan_source": "rules"}, newplan, None)
 
 
 def _today_et():
@@ -208,7 +242,8 @@ def buy_plan(pf, state, profiles=None):
             continue
         order.append({"symbol": p["symbol"], "label": f"#{p.get('rank', i + 1)}", "plan": p.get("plan") or {},
                       "conviction": p.get("conviction"), "earnings": p.get("earnings"), "horizon": p.get("horizon"),
-                      "sector": p.get("sector"), "name": p.get("name")})
+                      "sector": p.get("sector"), "name": p.get("name"), "price": p.get("price"),
+                      "atr_pct": (p.get("stats") or {}).get("atr_pct") or p.get("atr_pct")})
 
     rv_all = state.get("plan_review") or {}
     today = _today_et()
@@ -244,6 +279,11 @@ def buy_plan(pf, state, profiles=None):
             skipped.append({"symbol": sym, "label": c["label"], "reason": f"Claude's review: skip. {rv.get('headline', '')}"})
             continue
         plan = dict(c["plan"], **(rv["plan"] if rv and rv.get("plan_source") == "ai" else {}))
+        if not rv:
+            rv, plan, why = rule_check(c, plan)
+            if why:
+                skipped.append({"symbol": sym, "label": c["label"], "reason": why})
+                continue
         z = suggest(sim, {"symbol": sym, "entry": plan.get("entry_high"), "stop": plan.get("stop"),
                           "conviction": (rv or {}).get("conviction") or c.get("conviction"), "top_pick": c.get("top_pick"),
                           "earnings": c.get("earnings"), "horizon_days": _hz(c.get("horizon")),
@@ -304,6 +344,11 @@ def _fill_plan(order, held, used_sectors, review, snap, eq, free0, room0, rv_all
             skipped.append({"symbol": sym, "label": c["label"], "reason": f"Claude's review: skip. {rv.get('headline', '')}"})
             continue
         plan = dict(c["plan"], **(rv["plan"] if rv and rv.get("plan_source") == "ai" else {}))
+        if not rv:
+            rv, plan, why = rule_check(c, plan)
+            if why:
+                skipped.append({"symbol": sym, "label": c["label"], "reason": why})
+                continue
         entry, stop = plan.get("entry_high"), plan.get("stop")
         if not entry or not stop or stop >= entry:
             skipped.append({"symbol": sym, "label": c["label"], "reason": "no usable buy price/stop"})

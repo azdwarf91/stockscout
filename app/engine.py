@@ -547,6 +547,17 @@ class Engine:
         for w in waiting:
             r = next((x for x in ((self.state.get("plan_review") or {}).get("stocks") or []) if x["symbol"] == w["symbol"]), {})
             w["original_reason"] = r.get("wait_for") or r.get("headline")
+        extras = []
+        if waiting and not plan.get("paused"):
+            # what the cash held by waiting pullback orders could buy instead, so the review can weigh it
+            wid = {w["id"] for w in waiting}
+            pf2 = dict(pf, pending=[o for o in pf.get("pending") or [] if o.get("id") not in wid])
+            have = {i["symbol"] for i in items} | {w["symbol"] for w in waiting}
+            try:
+                extras = [dict(i, only_if_cancel=[w["symbol"] for w in waiting])
+                          for i in sizing.buy_plan(pf2, st, self.profiles)["items"] if i["symbol"] not in have][:3]
+            except Exception as e:
+                log.info("freed-cash plan: %s", e)
         if not items and not waiting:
             reason = ("the market is in a downtrend, so new buys are paused" if plan.get("paused") else
                       "no room for new positions: cash or the risk limit is used up" if plan["skipped"] or picks
@@ -559,15 +570,16 @@ class Engine:
             log.info("plan review skipped: %s", reason)
             return
         by_sym = {p["symbol"]: p for p in picks}
-        deep_syms = [{"symbol": i["symbol"], "sector": i.get("sector")} for i in items] + \
+        reviewing = items + extras
+        deep_syms = [{"symbol": i["symbol"], "sector": i.get("sector")} for i in reviewing] + \
                     [{"symbol": w["symbol"], "sector": (self.profiles.get(w["symbol"]) or {}).get("sector")} for w in waiting]
         deep = toppick.gather(deep_syms, self.history,
                               self.alpaca, self.finnhub, self.sec, self.etf_feat, self.spy_feat)
         kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
-        if not items and config.SAVE_WHEN_FULL:
+        if not reviewing and config.SAVE_WHEN_FULL:
             # nothing new fits: only the waiting pullback orders need a look, so use the cheaper check
             kwargs.update(model=config.LIGHT_REVIEW_MODEL, max_searches=config.LIGHT_REVIEW_SEARCHES)
-        res = toppick.run_plan(items, by_sym, deep, self.state.get("spy"), self.state.get("market_note", ""),
+        res = toppick.run_plan(reviewing, by_sym, deep, self.state.get("spy"), self.state.get("market_note", ""),
                                regime=(self.state.get("regime") or {}).get("level"), waiting=waiting,
                                holdings=self._holdings_brief(pf), **kwargs)
         for d in res.get("waiting_decisions") or []:
@@ -581,6 +593,14 @@ class Engine:
                             f"limit order at {alerts.money(w['limit'])}. Why: {d['reason']}", tags=["x"], email=True)
             except Exception as e:
                 self._error("canceling a pullback order", e)
+        # a stock that only fits if a waiting order is canceled can only be BUY NOW if one actually was
+        canceled = {d["symbol"] for d in res.get("waiting_decisions") or [] if d["action"] == "cancel"}
+        extra_syms = {e["symbol"] for e in extras}
+        for x in res["stocks"]:
+            if x["symbol"] in extra_syms and x["decision"] == "buy_now" and not canceled:
+                x["decision"] = "wait"
+                x["wait_for"] = "cash held by a waiting pullback order (the review kept that order)"
+                x.setdefault("rule_notes", []).append("Needs the cash of a waiting order that was kept, so not a buy today.")
         res.update({"at": at, "date": today, "slot": slot})
         first = next((x for x in res["stocks"] if x["decision"] == "buy_now"), None)
         if first:
@@ -593,7 +613,7 @@ class Engine:
                   "at": at, "date": today, "slot": slot, "model": res["model"]}
         self._publish(plan_review=res, top_pick=tp)
         self._status(last_top_pick=at)
-        item_by = {i["symbol"]: i for i in items}
+        item_by = {i["symbol"]: i for i in reviewing}
         kind_of = {"buy_now": "buy_now", "wait": "wait", "skip": "skip"}
         self._track([dict(symbol=x["symbol"], kind=kind_of.get(x["decision"]),
                           price=self.price_now(x["symbol"]) or (by_sym.get(x["symbol"]) or {}).get("price")
