@@ -784,6 +784,7 @@ class Engine:
                             "instead of waiting for the afternoon.", tags=["warning"])
             self._save_json("meta.json", self.meta)
             self._status(review_running=True, review_queued=False)
+            retrying = False
             try:
                 kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
                 res = exits.ai_review(self.alpaca, self.features_for, self.earnings, self.finnhub,
@@ -800,9 +801,17 @@ class Engine:
                                     f"stop {n['stop'][0]} -> {n['stop'][1]}, target {n['target'][0]} -> {n['target'][1]}. "
                                     f"{n['reason']}", tags=["robot"])
                 log.info("AI position review: %s", res)
+            except Exception as e:
+                self._error("AI position review", e)
+                # retry the scheduled review once at the next check instead of skipping the day
+                if due and self.meta.get("review_retry") != today:
+                    self.meta["review_retry"] = today
+                    self.meta.pop("review_done", None)
+                    self._save_json("meta.json", self.meta)
+                    retrying = True
             finally:
                 self._status(review_running=False)
-            if config.SWAP_REVIEW_ENABLED:
+            if config.SWAP_REVIEW_ENABLED and not retrying:
                 self.force_swaps = True          # swap ideas right after the daily review
         if self.force_swaps and config.SWAP_REVIEW_ENABLED:
             self.force_swaps = False

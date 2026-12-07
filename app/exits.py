@@ -352,6 +352,7 @@ Start each reason by saying what changed since then, or "No change since <date>"
 "watch_triggered" is set, your own trigger was hit: either exit, or explain specifically why the \
 situation is different from what you expected, and set a new trigger.
 
+Inside text values never use double quotes (use single quotes) so the JSON stays valid.
 Return ONLY JSON: {"positions": [{"symbol": "...", "action": "...", "new_stop": null, \
 "new_target": null, "reason": "...", "fundamental": "...", "watch": "...", "key_risk": "...", \
 "watch_below": null, "watch_above": null, "watch_by": null}]}"""
@@ -402,9 +403,8 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             i["research"] = res.get(i["symbol"])
     text, usage = runner(SYSTEM, "Positions:\n" + json.dumps({"account_mode": pf["mode"], "market_regime": regime,
                                                                "positions": items}, default=str),
-                         max_tokens=3000, model=config.POSITION_REVIEW_MODEL)
-    m = re.search(r"\{.*\}", text, re.S)
-    data = json.loads(m.group(0)) if m else {}
+                         max_tokens=6000, model=config.POSITION_REVIEW_MODEL)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     by = {p["symbol"]: p for p in pf["positions"]}
     done, notes = [], []
     for a in data.get("positions", []):

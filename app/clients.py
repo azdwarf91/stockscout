@@ -1,4 +1,6 @@
 """Thin API clients for Alpaca (market data), Finnhub (fundamentals/news) and Anthropic."""
+import json
+import re
 import datetime as dt
 import logging
 import threading
@@ -372,3 +374,37 @@ def claude(system, user, max_tokens=6000, model=None, tools=None, return_meta=Fa
                 cites.append({"url": c["url"], "title": c.get("title")})
     queries = [b.get("input", {}).get("query") for b in blocks if b.get("type") == "server_tool_use"]
     return final, usage, {"citations": cites, "queries": [q for q in queries if q]}
+
+
+
+FIX_JSON_SYSTEM = ("You repair broken JSON. Return ONLY the same data as one valid JSON object: escape quotes "
+                   "inside strings, add missing commas or brackets, change nothing else.")
+
+
+def parse_json(text, runner=None, model=None, max_tokens=8000):
+    """The JSON object in a model reply. Long replies sometimes contain a stray quote or a missing comma;
+    if the reply doesn't parse, ask the model once to repair it (only then does it cost a call)."""
+    def extract(t):
+        t = (t or "").strip()
+        m = re.search(r"\{.*\}", t, re.S)
+        if not m:
+            raise ValueError("no JSON in model output")
+        s = m.group(0)
+        try:
+            return json.loads(s)
+        except ValueError as first:
+            for i in [k for k, ch in enumerate(s) if ch == "{"][1:]:
+                try:
+                    return json.loads(s[i:])
+                except ValueError:
+                    continue
+            raise first
+    try:
+        return extract(text)
+    except ValueError as e:
+        if not runner:
+            raise
+        log.warning("model reply was not valid JSON (%s); asking for a repair", e)
+        out = runner(FIX_JSON_SYSTEM, text, max_tokens=max_tokens, model=model)
+        fixed = out[0] if isinstance(out, tuple) else out
+        return extract(fixed)

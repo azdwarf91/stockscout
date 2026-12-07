@@ -60,7 +60,7 @@ needs a broken or weakening thesis to be swapped; switching costs and chasing ou
   not (a share costs more than the account can pay, or one share risks too much) are listed in
   "left_out_too_expensive" and cannot be swap targets.
 
-Use only the data given. Return ONLY JSON:
+Use only the data given. Inside text values never use double quotes (use single quotes). Return ONLY JSON:
 {"summary": "one or two sentences overall, specific to each holding",
  "holdings": [{"symbol": "HELD", "verdict": "keep" or "swap", "swap_to": "TICKER or null",
    "confidence": 1-5, "reason": "2-3 sentences with specific numbers from the table",
@@ -197,10 +197,9 @@ def review(engine, runner=None):
     payload = {"account": {"buying_power": pf["account"]["buying_power"], "equity": pf["account"]["equity"],
                            "mode": pf["mode"]}, "market_regime": (engine.get_state().get("regime") or {}).get("level"),
                "holdings": items}
-    text, usage = runner(SYSTEM, "Data:\n" + json.dumps(payload, default=str), max_tokens=3000,
+    text, usage = runner(SYSTEM, "Data:\n" + json.dumps(payload, default=str), max_tokens=5000,
                          model=config.SWAP_REVIEW_MODEL)
-    m = re.search(r"\{.*\}", text, re.S)
-    data = json.loads(m.group(0)) if m else {}
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     allowed = {c["symbol"]: {a["symbol"]: a for a in c["candidates"]} for c in sets}
     used, out = set(), []
     for h in data.get("holdings", []):

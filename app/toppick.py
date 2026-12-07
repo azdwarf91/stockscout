@@ -171,7 +171,7 @@ def run(picks, deep, spy_out, market_note, runner=None, regime=None):
                   "max_uses": config.WEB_SEARCH_MAX_USES}]
     text, usage, meta = runner(SYSTEM, user, max_tokens=8000, model=config.TOP_PICK_MODEL,
                                tools=tools, return_meta=True)
-    data = _extract_json(text)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     by_sym = {p["symbol"]: p for p in picks}
     decision = "buy" if str(data.get("decision", "")).lower() == "buy" else "none"
     sym = str(data.get("symbol") or "").upper()
@@ -362,7 +362,7 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
     text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
                                max_tokens=10000, model=model or config.TOP_PICK_MODEL, tools=tools, return_meta=True)
-    data = _extract_json(text)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     by_item = {it["symbol"]: it for it in items}
     stocks = []
     for s in data.get("stocks", []):

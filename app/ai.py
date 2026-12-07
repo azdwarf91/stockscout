@@ -99,7 +99,7 @@ def run(shortlist, spy, enrich):
     user = ("Today's shortlist (prices are ~15 minutes delayed):\n" +
             json.dumps(packet, separators=(",", ":"), default=str))
     text, usage = clients.claude(SYSTEM, user)
-    data = _extract_json(text)
+    data = clients.parse_json(text, runner=clients.claude, model=config.LIGHT_REVIEW_MODEL)
     by_sym = {r["symbol"]: r for r in shortlist}
     picks = []
     for p in data.get("picks", []):
