@@ -171,6 +171,90 @@ def simulate_dynamic(bars, i, stop, target, atr, be=None, trail=False, use_targe
     return (bars["c"][last] - entry) / risk, last - i
 
 
+# ------------------------------------------------------------------ entry styles (how we get in)
+ENTRY_DAYS = 5         # a waiting order lasts up to 5 trading days, like the live pullback orders
+ENTRIES = [
+    ("close", "Buy at the close (no 1.8:1 rule)"),
+    ("pullback", "Live rule: buy now only if 1.8:1, otherwise a pullback limit for 5 days"),
+    ("breakout", "Buy-stop above the 20-day high (buy strength), good for 5 days"),
+]
+ENTRY_EXITS = [("target", "stop + target, trail after +1.5R"), ("run", "stop, trail after +1.5R, no target")]
+
+
+def _walk(b, k0, entry, stop, target, atr, hold=DYN_HOLD):
+    """Holding from day k0 (the fill day, already checked) like the live exit manager with
+    breakeven off: stop first, then target; trail 2.5 average daily ranges under the highest
+    high once +1.5R is reached. Returns R."""
+    risk = entry - stop
+    hi = entry
+    last = min(k0 + hold, len(b["c"]) - 1)
+    for k in range(k0 + 1, last + 1):
+        o, h, lo = b["o"][k], b["h"][k], b["l"][k]
+        if lo <= stop:
+            return (min(o, stop) - entry) / risk
+        if target is not None and h >= target:
+            return (max(o, target) - entry) / risk
+        hi = max(hi, h)
+        if atr and hi >= entry + 1.5 * risk:
+            stop = max(stop, hi - 2.5 * atr)
+    return (b["c"][last] - entry) / risk
+
+
+def _fill_day(b, k0, entry, stop, target, atr, use_target):
+    """A fill during day k0: if that day's low also reached the stop, count it as stopped out
+    (we can't know the order of the day's moves, so assume the worse one)."""
+    if b["l"][k0] <= stop:
+        return (stop - entry) / (entry - stop)
+    if use_target and target is not None and b["c"][k0] >= target:
+        return (target - entry) / (entry - stop)
+    return _walk(b, k0, entry, stop, target if use_target else None, atr)
+
+
+def simulate_entries(b, i, f):
+    """One candidate seen at the close of day i, entered three ways. Returns
+    {entry: {exit: R or None (no fill)}} plus the reward:risk at the close."""
+    pl = scoring.levels(f)
+    p, atr = b["c"][i], f.get("atr")
+    stop, tgt = pl["stop"], pl["target"]
+    if not atr or p <= stop:
+        return None
+    if p - stop < config.MIN_STOP_ATR * atr:                 # the live stop floor
+        stop = p - config.MIN_STOP_ATR * atr
+    out = {}
+    last_try = min(i + ENTRY_DAYS, len(b["c"]) - 2)
+    # 1. buy at the close
+    out["close"] = {ek: _walk(b, i, p, stop, tgt if ek == "target" else None, atr) for ek, _ in ENTRY_EXITS}
+    # 2. the live rule
+    k = config.MIN_REWARD_RISK
+    ok = (tgt + k * stop) / (1 + k)
+    if (tgt - p) / (p - stop) >= k:
+        out["pullback"] = dict(out["close"])
+    elif not (stop < ok < p and ok > 0.85 * p):
+        out["pullback"] = {ek: None for ek, _ in ENTRY_EXITS}
+    else:
+        res = {ek: None for ek, _ in ENTRY_EXITS}
+        for d in range(i + 1, last_try + 1):
+            if b["l"][d] <= ok:
+                fill = min(b["o"][d], ok)
+                if fill > stop:
+                    res = {ek: _fill_day(b, d, fill, stop, tgt, atr, ek == "target") for ek, _ in ENTRY_EXITS}
+                break
+        out["pullback"] = res
+    # 3. buy-stop just above the 20-day high; same dollar risk per share as the live plan, 2:1 target
+    pivot = float(np.max(b["h"][max(0, i - 19):i + 1])) * 1.001
+    risk = p - stop
+    res = {ek: None for ek, _ in ENTRY_EXITS}
+    for d in range(i + 1, last_try + 1):
+        if b["h"][d] >= pivot:
+            fill = max(b["o"][d], pivot)
+            res = {ek: _fill_day(b, d, fill, fill - risk, fill + 2 * risk, atr, ek == "target")
+                   for ek, _ in ENTRY_EXITS}
+            break
+    out["breakout"] = res
+    out["rr_close"] = (tgt - p) / (p - stop)
+    return out
+
+
 # ------------------------------------------------------------------ versions to compare
 def _uptrend(f):
     return bool(f["sma200"] and f["sma50"] and f["price"] > f["sma200"] and f["sma50"] > f["sma200"])
@@ -314,6 +398,11 @@ def run(data, sectors, years, progress=print):
             res = simulate_plan(data[r["symbol"]], r["k"], pl)
             if res:
                 plans.append({"r": res[0], "how": res[1]})
+        entries = []
+        for r in top:
+            e = simulate_entries(data[r["symbol"]], r["k"], r["f"])
+            if e:
+                entries.append(e)
         by_mom = sorted(rows, key=lambda r: r["f"]["mom"] or -9, reverse=True)[:TOP]
         variants = {}
         for key, _label, flt, sk in VARIANTS:
@@ -363,7 +452,7 @@ def run(data, sectors, years, progress=print):
             "universe": float(np.mean([r["fwd"] for r in rows])),
             "momentum_only": float(np.mean([r["fwd"] for r in by_mom])),
             "spy": float(spy_fwd), "regime": (scoring.regime(spy_f) or {}).get("level"),
-            "plan_trades": plans, "top_symbols": [r["symbol"] for r in top], "variants": variants})
+            "plan_trades": plans, "entries": entries, "top_symbols": [r["symbol"] for r in top], "variants": variants})
         if n % 10 == 0:
             progress(f"Simulated {n + 1}/{len(rebal)} weeks ({time.time() - t0:.0f}s)")
     if periods:
@@ -408,7 +497,7 @@ def summarize(periods, years):
                             if any(p["plan_trades"] for p in sub) else None}
     variants = summarize_variants(P)
     return {
-        "variants": variants, "best": pick_best(variants), "dynamic": summarize_dynamic(P),
+        "variants": variants, "best": pick_best(variants), "dynamic": summarize_dynamic(P), "entries": summarize_entries(P),
         "years": years, "weeks": len(P), "from": P[0]["date"], "to": P[-1]["date"],
         "avg_eligible": int(np.mean([p["n_eligible"] for p in P])),
         "delisted_total": P[0].get("delisted_total", 0),
@@ -456,6 +545,57 @@ def summarize_variants(P):
                     "atr": float(np.mean([v["atr"] for v in held])) if held else None, "exits": exits,
                     "ended_pct": sum(v.get("ended", 0) for v in held) / n_picks})
     return out
+
+
+def summarize_entries(P):
+    """Per market condition (and all weeks): for each entry style and exit, how often the order
+    filled and the average R per filled trade and per candidate (no fill = 0R, stayed in cash)."""
+    out = {}
+    for lvl in ("all", "uptrend", "caution", "downtrend"):
+        sub = [p for p in P if lvl == "all" or p["regime"] == lvl]
+        cands = [e for p in sub for e in p.get("entries") or []]
+        if not cands:
+            continue
+        row = {"weeks": len(sub), "cands": len(cands),
+               "rr_close": float(np.median([e["rr_close"] for e in cands]))}
+        for ek, _ in ENTRIES:
+            for xk, _ in ENTRY_EXITS:
+                rs = [e[ek][xk] for e in cands if e[ek][xk] is not None]
+                row[f"{ek}/{xk}"] = {"fills": len(rs), "fill": len(rs) / len(cands),
+                                     "avg_r": float(np.mean(rs)) if rs else None,
+                                     "per_cand": float(np.sum(rs)) / len(cands),
+                                     "win": sum(1 for x in rs if x > 0) / len(rs) if rs else None}
+        out[lvl] = row
+    return out
+
+
+def entries_html(s):
+    E = s.get("entries") or {}
+    if not E:
+        return ""
+    def r(x):
+        return "–" if x is None else f"{x:+.2f}R"
+    blocks = ""
+    names = {"all": "All weeks", "uptrend": "Market uptrend", "caution": "Market caution (like now)",
+             "downtrend": "Market downtrend"}
+    for lvl, row in E.items():
+        trs = ""
+        for ek, el in ENTRIES:
+            for xk, xl in ENTRY_EXITS:
+                c = row[f"{ek}/{xk}"]
+                win = "–" if c["win"] is None else f"{c['win'] * 100:.0f}%"
+                trs += (f"<tr><td>{html.escape(el)}<br><span class=m>{html.escape(xl)}</span></td>"
+                        f"<td>{c['fill'] * 100:.0f}%</td><td><b>{r(c['avg_r'])}</b></td>"
+                        f"<td>{win}</td>"
+                        f"<td>{r(c['per_cand'])}</td></tr>")
+        blocks += (f"<h3>{names[lvl]} · {row['weeks']} weeks · {row['cands']} candidates · median reward:risk "
+                   f"at the close {row['rr_close']:.1f}:1</h3><table><tr><th>Entry / exit</th><th>Filled</th>"
+                   f"<th>Avg per trade</th><th>Wins</th><th>Avg per candidate</th></tr>{trs}</table>")
+    return ("<h2>How to get in: pullback limit vs buying strength</h2><p class=m>The screen's top 10 each week, "
+            "entered three ways. Exits copy the live exit manager (breakeven off, trail 2.5 average daily ranges "
+            "after +1.5R, up to 3 months). A fill on a day that also touched the stop counts as a loss. "
+            "<b>Avg per trade</b> is what each filled trade earned; <b>avg per candidate</b> counts unfilled "
+            "orders as 0R (stayed in cash), so it shows the total payoff of the approach.</p>" + blocks)
 
 
 def summarize_dynamic(P):
@@ -607,6 +747,7 @@ td:first-child,th:first-child{{text-align:left}}th{{background:#eef1f6;font-size
 <p class="m">{s['weeks']} weekly picks from {s['from']} to {s['to']} · about {s['avg_eligible']} eligible stocks each week ·
 each pick held {HOLD} trading days (about a month) · generated {dt.datetime.now().strftime('%b %d, %Y %I:%M %p')}</p>
 <div class="box"><b>Verdict</b><ul>{ver}</ul></div>
+{entries_html(s)}
 {variants_html(s)}
 <h2>Detail: the current score</h2>
 <h2 style="font-size:17px">Average one-month return</h2><table><tr><th>Group</th><th>Avg per month</th></tr>{rows}</table>
@@ -659,6 +800,13 @@ def main(argv=None):
         a = s["avg_month"]
         print(f"Avg month: top 10 {pct(a['top10'])} | S&P 500 {pct(a['spy'])} | avg stock {pct(a['universe'])}"
               f" | beat S&P in {s['beat_spy_pct'] * 100:.0f}% of weeks")
+    for lvl, row in (s.get("entries") or {}).items():
+        print(f"\nEntries, {lvl} ({row['weeks']} weeks, {row['cands']} candidates):")
+        for ek, el in ENTRIES:
+            for xk, _ in ENTRY_EXITS:
+                c = row[f"{ek}/{xk}"]
+                ar = "-" if c["avg_r"] is None else f"{c['avg_r']:+.2f}R"
+                print(f"  {ek:9s} {xk:7s} filled {c['fill'] * 100:3.0f}%  per trade {ar:>7s}  per candidate {c['per_cand']:+.2f}R")
     print("Full report: https://" + (config.SITE_DOMAIN or "<your site>") + "/backtest")
     return 0
 
