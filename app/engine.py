@@ -467,7 +467,8 @@ class Engine:
                 picks.append(out)
             self.meta["last_ai"] = iso(now_utc())
             self._save_json("meta.json", self.meta)
-            self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""))
+            self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""),
+                          market_note_at=self.meta["last_ai"])
             self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
                          ai_usage=res.get("usage"))
             log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))

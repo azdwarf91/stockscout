@@ -153,6 +153,9 @@ def suggest_all(pf, state, profiles=None):
     tp = state.get("top_pick") or {}
     out = {}
     picks = state.get("picks") or []
+    rv_all = state.get("plan_review") or {}
+    review = ({x["symbol"]: x for x in (rv_all.get("stocks") or [])}
+              if rv_all.get("date") in (None, _today_et()) else {})
     for p in picks:
         plan = p.get("plan") or {}
         out[p["symbol"]] = suggest(snap, {
@@ -161,6 +164,7 @@ def suggest_all(pf, state, profiles=None):
             "top_pick": tp.get("decision") == "buy" and tp.get("symbol") == p["symbol"],
             "horizon_days": _hz(p.get("horizon")), "sector": p.get("sector"), "reviewed": True}, regime, sectors)
         out[p["symbol"]]["too_expensive"] = too_expensive(snap, plan)
+        _card_rules(out[p["symbol"]], p, plan, pf, sectors, review)
     if tp.get("decision") == "buy" and tp.get("symbol") and tp["symbol"] not in out:
         plan = tp.get("plan") or {}
         out[tp["symbol"]] = suggest(snap, {
@@ -176,6 +180,44 @@ def suggest_all(pf, state, profiles=None):
                         "notes": snap["notes"]},
             "settings": {"risk_pct": config.RISK_PER_TRADE_PCT, "max_position_pct": config.MAX_POSITION_PCT,
                          "max_total_risk_pct": config.MAX_TOTAL_RISK_PCT, "cash_reserve_pct": config.CASH_RESERVE_PCT}}
+
+
+def _card_rules(z, p, plan, pf, sectors, review):
+    """Make a top-10 card's size agree with the Buy plan: a stock the plan would not buy right now
+    gets 0 shares and the plan's reason (waiting order, one stock per industry, today's review,
+    or the reward:risk rule before the review)."""
+    if not z.get("shares"):
+        return
+    sym = p["symbol"]
+    held = {x["symbol"] for x in pf["positions"]}
+    why, wait = None, None
+    if any(o.get("symbol") == sym for o in pf.get("pending") or []):
+        why = "a buy order for it is already waiting"
+    elif sym not in held and p.get("sector"):
+        owner = next((h for h, sec in sectors.items() if sec and sec == p["sector"] and h != sym), None)
+        if owner:
+            why = f"one stock per industry, and you already own {owner} ({p['sector']})"
+    if not why and sym in review:
+        d = review[sym].get("decision")
+        if d == "skip":
+            why = "Claude's review today says skip"
+        elif d == "wait":
+            wait = review[sym].get("wait_limit")
+            why = "Claude's review today says wait" + (f" for a pullback to ${float(wait):.2f}" if wait else "")
+    elif not why:
+        c = {"symbol": sym, "price": p.get("price"), "earnings": p.get("earnings"),
+             "atr_pct": (p.get("stats") or {}).get("atr_pct") or p.get("atr_pct")}
+        rv, _plan, fail = rule_check(c, plan)
+        if fail:
+            why = f"reward:risk is under {config.MIN_REWARD_RISK:g}:1 at the buy price"
+        elif rv and rv.get("decision") == "wait":
+            wait = rv.get("wait_limit")
+            why = (f"reward:risk is under {config.MIN_REWARD_RISK:g}:1 at the top of the buy zone; "
+                   f"the Buy plan would wait for a pullback to ${wait:.2f}")
+    if why:
+        z.update(shares=0, fits=False, why_zero=why, plan_blocked=True)
+        if wait:
+            z["wait_limit"] = wait
 
 
 def _hz(text):
