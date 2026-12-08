@@ -314,7 +314,7 @@ function renderStatus(st, s) {
       <span>1 month <span class="${cls(spy.r1m)}">${pct(spy.r1m)}</span></span>
       <span>3 months <span class="${cls(spy.r3m)}">${pct(spy.r3m)}</span></span>
       <span>${spy.above_200d ? "Above" : "Below"} 200-day average</span>
-      ${s.market_note ? `<span style="flex-basis:100%;color:var(--muted)">${esc(s.market_note)}</span>` : ""}`;
+      ${s.market_note ? `<span style="flex-basis:100%;color:var(--muted)">${esc(s.market_note)}${s.market_note_at ? ` <i>(written ${ago(s.market_note_at)}; the numbers above are live)</i>` : ""}</span>` : ""}`;
   }
 }
 
