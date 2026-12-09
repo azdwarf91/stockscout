@@ -186,12 +186,14 @@ def _card_rules(z, p, plan, pf, sectors, review):
     """Make a top-10 card's size agree with the Buy plan: a stock the plan would not buy right now
     gets 0 shares and the plan's reason (waiting order, one stock per industry, today's review,
     or the reward:risk rule before the review)."""
-    if not z.get("shares"):
-        return
     sym = p["symbol"]
     held = {x["symbol"] for x in pf["positions"]}
+    if not z.get("shares") and not (sym in held and not z.get("too_expensive")):
+        return
     why, wait = None, None
-    if any(o.get("symbol") == sym for o in pf.get("pending") or []):
+    if sym in held:
+        why = "you already own it (the Buy plan doesn't add to a holding)"
+    elif any(o.get("symbol") == sym for o in pf.get("pending") or []):
         why = "a buy order for it is already waiting"
     elif sym not in held and p.get("sector"):
         owner = next((h for h, sec in sectors.items() if sec and sec == p["sector"] and h != sym), None)

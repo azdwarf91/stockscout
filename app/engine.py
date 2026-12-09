@@ -622,7 +622,8 @@ class Engine:
                           stop=(x.get("plan") or {}).get("stop") or item_by.get(x["symbol"], {}).get("stop"),
                           target=(x.get("plan") or {}).get("target") or item_by.get(x["symbol"], {}).get("target"),
                           wait_limit=x.get("wait_limit"), wait_until=x.get("wait_until"),
-                          conviction=x.get("conviction"), headline=x.get("headline"))
+                          conviction=x.get("conviction") or (by_sym.get(x["symbol"]) or {}).get("conviction"),
+                          headline=x.get("headline"))
                      for x in res["stocks"]])
         buys = [x["symbol"] for x in res["stocks"] if x["decision"] == "buy_now"]
         waits = [x["symbol"] for x in res["stocks"] if x["decision"] == "wait"]

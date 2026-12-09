@@ -186,11 +186,50 @@ def summary(recs=None):
                     "beat": (sum(1 for r in done if r["vs_spy"] > 0) / len(done)) if done else None,
                     "avg_r": _mean(rr), "n_r": len(rr)})
     first = min((r["date"] for r in recs), default=None)
+    groups = breakdown(recs)
     recent = sorted((r for r in recs if r["kind"] in ("buy_now", "wait", "skip") and r["status"] != "expired"),
                     key=lambda r: r["date"], reverse=True)[:15]
-    return {"since": first, "kinds": out, "hold_days": HOLD,
+    return {"since": first, "kinds": out, "hold_days": HOLD, "groups": groups,
             "recent": [{k: r.get(k) for k in ("symbol", "kind", "date", "entry", "price", "ret", "vs_spy",
                                                 "status", "days", "r_mult", "headline")} for r in recent]}
+
+
+def _conv_band(c):
+    try:
+        c = int(c)
+    except (TypeError, ValueError):
+        return None
+    return "high" if c >= 4 else "low" if c >= 2 else None
+
+
+BREAKDOWN = [
+    ("Claude's buy calls (BUY NOW + filled WAIT), conviction 4-5", ("buy_now", "wait"), "conv", "high"),
+    ("Claude's buy calls (BUY NOW + filled WAIT), conviction 2-3", ("buy_now", "wait"), "conv", "low"),
+    ("AI top 10, conviction 4-5", ("ai_top10",), "conv", "high"),
+    ("AI top 10, conviction 2-3", ("ai_top10",), "conv", "low"),
+    ("Claude's buy calls in a market uptrend", ("buy_now", "wait"), "regime", "uptrend"),
+    ("Claude's buy calls in a market caution", ("buy_now", "wait"), "regime", "caution"),
+    ("AI top 10 in a market uptrend", ("ai_top10",), "regime", "uptrend"),
+    ("AI top 10 in a market caution", ("ai_top10",), "regime", "caution"),
+]
+
+
+def breakdown(recs):
+    """The same scores split by conviction and by market condition, to answer questions like
+    'should a 2-of-5 conviction stock be bought at all?' Rows with no calls are left out."""
+    out = []
+    for label, kinds, field, val in BREAKDOWN:
+        rs = [r for r in recs if r["kind"] in kinds and r["status"] != "expired"
+              and (_conv_band(r.get("conviction")) if field == "conv" else r.get("regime")) == val]
+        if not rs:
+            continue
+        done = [r for r in rs if r["status"] == "done" and r.get("vs_spy") is not None]
+        rr = [r["r_mult"] for r in done if r.get("r_mult") is not None]
+        out.append({"label": label, "total": len(rs), "done": len(done), "running": len(rs) - len(done),
+                    "avg_ret": _mean([r["ret"] for r in done]), "avg_vs_spy": _mean([r["vs_spy"] for r in done]),
+                    "beat": (sum(1 for r in done if r["vs_spy"] > 0) / len(done)) if done else None,
+                    "avg_r": _mean(rr)})
+    return out
 
 
 def _mean(xs):

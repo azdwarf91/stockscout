@@ -103,6 +103,7 @@ ALERTS_ENABLED = _s("ALERTS_ENABLED", "true").lower() in ("1", "true", "yes")
 SITE_DOMAIN = _s("SITE_DOMAIN")
 
 # --- Scorecard ---
+AI_COST_BEFORE = float(os.environ.get("AI_COST_BEFORE") or 0)   # API spend before cost tracking began (Console)
 SCORECARD_START = _s("SCORECARD_START")   # YYYY-MM-DD; blank = date of the first fill
 
 # --- Position sizing (suggestions only) ---

@@ -359,6 +359,8 @@ def claude(system, user, max_tokens=6000, model=None, tools=None, return_meta=Fa
         if j.get("stop_reason") != "pause_turn":
             break
         messages = messages + [{"role": "assistant", "content": content}]
+    from . import costs
+    costs.add(body["model"], usage)
     # text after the last tool block is the final answer
     last_tool = max([i for i, b in enumerate(blocks) if b.get("type") != "text"], default=-1)
     final = "".join(b.get("text", "") for b in blocks[last_tool + 1:] if b.get("type") == "text")

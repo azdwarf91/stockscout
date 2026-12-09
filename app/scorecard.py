@@ -204,6 +204,14 @@ def build(broker, spy_closes_fn, price_now):
                       "spy_return": spy_now / spy_base - 1}
                 vs["difference"] = vs["account_return"] - vs["spy_return"]
                 vs["spy_equivalent"] = round(base * (1 + vs["spy_return"]), 2)
+                try:
+                    from . import costs
+                    c = costs.summary(start)
+                    vs["ai_cost"] = c
+                    vs["net_return"] = (equity - c["total"]) / base - 1
+                    vs["net_difference"] = vs["net_return"] - vs["spy_return"]
+                except Exception as e:
+                    log.info("ai cost: %s", e)
         except Exception as e:
             log.info("vs SPY: %s", e)
     try:
