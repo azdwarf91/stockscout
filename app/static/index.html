@@ -711,6 +711,8 @@ async function loadScorecard() {
     <div class="tile"><div class="l">S&amp;P 500 (SPY), same period</div><div class="v ${cls(vs && vs.spy_return)}">${vs ? pct(vs.spy_return) : "–"}</div></div>
     <div class="tile"><div class="l">Difference</div><div class="v ${cls(vs && vs.difference)}">${vs ? (vs.difference >= 0 ? "+" : "") + (vs.difference * 100).toFixed(1) + " pts" : "–"}</div>
       ${vs ? `<div class="note">SPY would be worth ${money(vs.spy_equivalent)}</div>` : ""}</div>
+    ${vs && vs.ai_cost ? `<div class="tile"><div class="l">After AI costs</div><div class="v ${cls(vs.net_difference)}">${(vs.net_difference >= 0 ? "+" : "") + (vs.net_difference * 100).toFixed(1)} pts</div>
+      <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.complete ? "" : ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env`}</div></div>` : ""}
     <div class="tile"><div class="l">Closed trades</div><div class="v">${st.count || 0}${st.count ? ` <span class="note">· ${(st.win_rate * 100).toFixed(0)}% wins</span>` : ""}</div>
       ${st.count ? `<div class="note">Realized ${sign(st.total_pnl)}${st.avg_r != null ? ` · avg ${st.avg_r >= 0 ? "+" : ""}${st.avg_r}R` : ""}</div>` : ""}</div></div>`;
   const tr = (j.trades || []).length ? `<h3>Closed trades</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Exit reason</th><th>Bought</th><th>Sold</th><th>Days</th><th>Buy</th><th>Sell</th><th>P&amp;L</th><th>R</th><th>Managed</th></tr></thead><tbody>` +
@@ -733,6 +735,13 @@ function trackHtml(t) {
     <td>${k.done}${k.open || k.waiting ? ` <span class="meta">+ ${k.open + k.waiting} running</span>` : ""}${k.expired ? ` <span class="meta">· ${k.expired} never filled</span>` : ""}</td>
     <td>${sgnp(k.avg_ret)}</td><td>${sgnp(k.avg_vs_spy)}</td><td>${k.beat == null ? "–" : (k.beat * 100).toFixed(0) + "%"}</td>
     <td>${k.avg_r == null ? "–" : `<span class="${cls(k.avg_r)}">${k.avg_r >= 0 ? "+" : ""}${k.avg_r.toFixed(2)}R</span>`}</td></tr>`).join("");
+  const gr = t.groups || [];
+  const groups = gr.length ? `<details style="margin-top:6px"><summary class="note" style="cursor:pointer">By conviction and market condition (${gr.length})</summary>
+    <div class="note">Does a low-conviction call (2-3 of 5) earn its place? Do calls made in a cautious market hold up? A "WAIT" counts only once its pullback price filled.</div>
+    <div class="tablewrap"><table><thead><tr><th>Group</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>` +
+    gr.map((g) => `<tr><td style="text-align:left">${esc(g.label)}</td><td>${g.done}${g.running ? ` <span class="meta">+ ${g.running} running</span>` : ""}</td>
+      <td>${sgnp(g.avg_ret)}</td><td>${sgnp(g.avg_vs_spy)}</td><td>${g.beat == null ? "–" : (g.beat * 100).toFixed(0) + "%"}</td>
+      <td>${g.avg_r == null ? "–" : `<span class="${cls(g.avg_r)}">${g.avg_r >= 0 ? "+" : ""}${g.avg_r.toFixed(2)}R</span>`}</td></tr>`).join("") + `</tbody></table></div></details>` : "";
   const callName = {buy_now: "BUY NOW", wait: "WAIT", skip: "SKIP"};
   const recent = (t.recent || []).length ? `<details style="margin-top:6px"><summary class="note" style="cursor:pointer">Latest review calls (${t.recent.length})</summary><div class="tablewrap"><table><thead><tr><th>Date</th><th>Stock</th><th>Call</th><th>Entry</th><th>So far</th><th>vs S&amp;P</th><th>Status</th></tr></thead><tbody>` +
     t.recent.map((r) => `<tr><td>${esc(r.date.slice(5))}</td><td><b>${esc(r.symbol)}</b></td><td title="${esc(r.headline || "")}">${callName[r.kind] || esc(r.kind)}</td>
@@ -741,7 +750,7 @@ function trackHtml(t) {
   return `<h3>Claude's track record <span class="meta">since ${esc(t.since)}</span></h3>
     <div class="note" style="margin-bottom:6px">Every recommendation, bought or not, checked ${t.hold_days} trading days (about a month) later against the S&amp;P 500.
     The question: does BUY NOW beat SKIP and the plain math screen, and beat the S&amp;P? ${anyDone ? "" : "<b>First results arrive about a month after the first recommendation.</b>"} Updated after each close.</div>
-    <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${recent}`;
+    <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${groups}${recent}`;
 }
 
 function swStale(at) {
