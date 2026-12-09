@@ -885,9 +885,72 @@ class Engine:
         self._sc_cache = (now, sc)
         return sc
 
+    def _snapshot(self, sym, deep=False):
+        """The stock's numbers at the moment of the call, saved with it so winners and losers can be
+        compared later on what was known beforehand (no hindsight). Uses cached data; deep=True (the
+        few daily review calls) also fetches the latest earnings surprise and insider activity."""
+        out = {}
+        f = self.feat_cache.get(sym) or {}
+        def put(k, v, nd=4):
+            try:
+                v = float(v)
+                if v == v:                      # skip NaN
+                    out[k] = round(v, nd)
+            except (TypeError, ValueError):
+                pass
+        for k in ("rsi", "atr_pct", "r1w", "r1m", "r3m", "r6m", "rel3m", "off_high", "updown", "vol_ratio", "day_chg"):
+            put(k, f.get(k))
+        price = f.get("price")
+        for k in ("sma20", "sma50", "sma200"):
+            if price and f.get(k):
+                put("vs_" + k, price / f[k] - 1)
+        row = next((r for r in self.scored_rows if r["symbol"] == sym), None)
+        if row:
+            put("score", row.get("score"), 1)
+            put("rank", self.scored_rows.index(row) + 1, 0)
+        prof = self.profiles.get(sym) or {}
+        if prof.get("sector"):
+            out["sector"] = prof["sector"]
+        put("mcap_musd", prof.get("mcap"), 0)
+        m = (self.enrich_cache.get(sym) or {}).get("metrics") or {}
+        for k in ("beta", "peTTM", "psTTM", "revenueGrowthQuarterlyYoy", "epsGrowthQuarterlyYoy",
+                  "epsGrowthTTMYoy", "netProfitMarginTTM", "roeTTM"):
+            put(k, m.get(k))
+        rec = (self.enrich_cache.get(sym) or {}).get("recommendation") or {}
+        n_an = sum(rec.get(k) or 0 for k in ("strongBuy", "buy", "hold", "sell", "strongSell"))
+        if n_an:
+            put("analyst_buy_share", ((rec.get("strongBuy") or 0) + (rec.get("buy") or 0)) / n_an, 3)
+        e = self.earnings.get(sym)
+        try:
+            ed = dt.date.fromisoformat(str((e or {}).get("date") if isinstance(e, dict) else e)[:10])
+            put("days_to_earnings", (ed - dt.datetime.now(ET).date()).days, 0)
+        except (TypeError, ValueError):
+            pass
+        if deep:
+            try:
+                sp = [x for x in self.finnhub.earnings_surprises(sym) if x.get("surprisePercent") is not None]
+                if sp:
+                    put("eps_surprise_pct", sp[0]["surprisePercent"], 2)
+                    out["eps_beats_of_4"] = sum(1 for x in sp[:4] if x["surprisePercent"] > 0)
+            except Exception as ex:
+                log.info("snapshot surprises %s: %s", sym, ex)
+            try:
+                tx = self.finnhub.insider_transactions(sym)
+                out["insider_buys_90d"] = sum(1 for t in tx if t.get("transactionCode") == "P")
+                out["insider_sells_90d"] = sum(1 for t in tx if t.get("transactionCode") == "S")
+            except Exception as ex:
+                log.info("snapshot insiders %s: %s", sym, ex)
+        return out
+
     def _track(self, entries):
         """Log recommendations for the AI track record. Never lets a problem here stop the caller."""
         try:
+            for e in entries:
+                if e.get("kind") and "features" not in e:
+                    try:
+                        e["features"] = self._snapshot(e["symbol"], deep=e["kind"] in ("buy_now", "wait", "skip"))
+                    except Exception as ex:
+                        log.info("snapshot %s: %s", e.get("symbol"), ex)
             tracker.record([e for e in entries if e.get("kind")], today=dt.datetime.now(ET).date(),
                            spy_price=(self.state.get("spy") or {}).get("price"),
                            regime=(self.state.get("regime") or {}).get("level"))

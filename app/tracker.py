@@ -8,6 +8,9 @@ Kinds logged:
   skip     - review said SKIP (tracked as if bought, to see whether skipping was right)
   ai_top10 - the AI's top 10 list
   screen   - the math screen's top 10 (the baseline the backtest measured)
+Each call also saves the stock's numbers on that day ("features": RSI, returns, volatility, beta,
+valuation, growth, analyst view, days to earnings, and for review calls the latest earnings surprise
+and insider activity), so winners and losers can later be compared on what was known beforehand.
 The same stock+kind is logged at most once a week, so repeated daily calls don't count as many wins.
 """
 import datetime as dt
@@ -71,6 +74,8 @@ def record(entries, today=None, spy_price=None, regime=None):
                  "spy": spy_price, "regime": regime, "conviction": e.get("conviction"),
                  "headline": (e.get("headline") or "")[:160], "stop": _num(e.get("stop")),
                  "target": _num(e.get("target")), "status": "open"}
+            if e.get("features"):
+                r["features"] = e["features"]
             if kind == "wait":
                 wl = _num(e.get("wait_limit"))
                 if not wl:
