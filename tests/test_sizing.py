@@ -246,3 +246,13 @@ def test_cards_follow_buy_plan_rules():
     assert z["GCT"]["shares"] == 0 and "waiting" in z["GCT"]["why_zero"]
     assert z["SKP"]["shares"] == 0 and "skip" in z["SKP"]["why_zero"]
     assert z["OK"]["shares"] > 0 and res["best_fit"] == "OK"
+
+
+def test_card_for_a_stock_you_own():
+    from app import sizing
+    good = {"entry_low": 9.5, "entry_high": 10, "stop": 9.4, "target": 11.5}
+    state = {"regime": {"level": "caution"},
+             "picks": [{"symbol": "EXLS", "plan": good, "price": 10, "atr_pct": 0.03, "sector": "Prof", "conviction": 3}]}
+    acct = pf(500, 450, positions=[pos("EXLS", 2, 10, 10, 9.4)])
+    z = sizing.suggest_all(acct, state, profiles={"EXLS": {"sector": "Prof"}})["by_symbol"]["EXLS"]
+    assert z["shares"] == 0 and "already own it" in z["why_zero"]
