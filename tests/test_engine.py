@@ -1,4 +1,5 @@
 import os
+import datetime as dt_
 import sys
 import tempfile
 
@@ -14,6 +15,7 @@ from tests.fakes import FakeBroker as FakeAlpaca, FakeFinnhub, FakeSEC, fake_cla
 
 def make_engine(is_open=True, decision="buy"):
     config.DATA_DIR = tempfile.mkdtemp()
+    config.PAUSE_BUYS_IN_DOWNTREND = False      # the fake market is in a downtrend; tested separately
     fa = FakeAlpaca(is_open=is_open)
     ff = FakeFinnhub(fa.syms)
 
@@ -68,6 +70,7 @@ def test_levels_sane():
 
 def test_top_pick_buy_and_none():
     config.TOP_PICK_TIMES_ET = ["00:00"]          # slot already passed -> due now
+    config.ALPACA_KEY_ID = ""                     # no trading account: classic single Top Pick
     e = make_engine()
     e.tick()
     s = e.get_state()
@@ -151,3 +154,240 @@ def test_busy_flags_cleared_on_restart():
     e2 = Engine(alpaca=e.alpaca, finnhub=e.finnhub, sec=e.sec)
     st = e2.get_state()["status"]
     assert not any(st.get(k) for k in ("swaps_running", "review_running", "ai_running", "top_pick_running"))
+
+
+
+def test_plan_review_reviews_affordable_stocks():
+    config.MIN_REWARD_RISK = 1.0        # the fake plans are ~1.4:1 at the top of the zone; guardrails tested separately
+    import json as _json
+    from app import sizing, trading as _tr
+    config.TOP_PICK_TIMES_ET = ["00:00"]
+    config.ALPACA_KEY_ID = "k"
+    e = make_engine()
+    seen = {}
+
+    def runner(system, user, max_tokens=8000, model=None, tools=None, return_meta=False):
+        if "Buy plan (prices" in user:
+            d = _json.loads(user.split("\n", 1)[1])
+            syms = [c["symbol"] for c in d["buy_plan"]]
+            assert "your_holdings" in d and isinstance(d["your_holdings"], list)
+            assert "1.8:1" in system or "1:1" in system
+            seen["syms"] = syms
+            assert all("position" in c and c["deep"].get("insiders_90d") for c in d["buy_plan"])
+            stocks = [{"symbol": syms[0], "decision": "buy_now", "headline": "Clean breakout", "why_now": "w",
+                       "conviction": 4}]
+            if len(syms) > 1:
+                stocks.append({"symbol": syms[1], "decision": "skip", "headline": "Dilution filing"})
+            if len(syms) > 2:
+                stocks.append({"symbol": syms[2], "decision": "wait", "wait_for": "pullback to 20-day"})
+            return "ok " + _json.dumps({"summary": "One clean buy.", "stocks": stocks}), {}, {"citations": [], "queries": []}
+        return fake_top_pick_runner()(system, user, max_tokens, model, tools, return_meta)
+    e.claude_runner = runner
+    e.tick()
+    st = e.get_state()
+    rv = st["plan_review"]
+    assert rv["stocks"] and seen["syms"]
+    assert st["top_pick"]["decision"] == "buy" and st["top_pick"]["symbol"] == seen["syms"][0]
+    pf = _tr.portfolio(e.alpaca)
+    plan = sizing.buy_plan(pf, st, e.profiles)
+    if len(seen["syms"]) > 1:
+        assert seen["syms"][1] not in [i["symbol"] for i in plan["items"]]          # skipped by review
+        assert any("review: skip" in s_["reason"] for s_ in plan["skipped"])
+    assert plan["items"][0]["review"]["decision"] == "buy_now"
+    import json as j2; j2.dumps(st, allow_nan=False)
+
+
+def test_plan_review_no_room_skips_ai():
+    config.TOP_PICK_TIMES_ET = ["00:00"]
+    config.ALPACA_KEY_ID = "k"
+    e = make_engine()
+    e.alpaca.cash = 0.0
+    calls = []
+    e.claude_runner = lambda *a, **k: calls.append(1) or ("{}", {}, {})
+    e.ai_runner = lambda shortlist, spy, enrich: {"market_note": "", "picks": [
+        {"symbol": r["symbol"], "conviction": 3, "thesis": "t", "catalysts": [], "risks": [], "horizon": "",
+         "plan": r["plan"], "plan_source": "default"} for r in shortlist[:10]], "usage": {}}
+    e.tick()
+    st = e.get_state()
+    assert st["plan_review"]["stocks"] == [] and "no room" in st["plan_review"]["summary"]
+    assert calls == []                                    # no Opus call when nothing fits
+
+
+def test_wait_expiry_dates():
+    from app import toppick
+    tue = dt_.date(2026, 12, 1)
+    assert toppick.wait_expiry_date(3, None, tue) == dt_.date(2026, 12, 4)            # Fri
+    assert toppick.wait_expiry_date(5, None, tue) == dt_.date(2026, 12, 8)            # skips the weekend
+    assert toppick.wait_expiry_date(5, "2026-12-07", tue) == dt_.date(2026, 12, 4)    # day before earnings (Mon -> Fri)
+
+
+def test_plan_review_pullback_and_waiting_cancel():
+    import json as _json
+    from app import trading as _tr
+    config.TOP_PICK_TIMES_ET = ["00:00"]
+    config.ALPACA_KEY_ID = "k"
+    e = make_engine()
+    b = e.alpaca
+    # an existing pullback order from "yesterday"
+    p0 = b.data["S150"][-1]["c"]
+    until = (dt_.date.today() + dt_.timedelta(days=4)).isoformat()
+    _tr.place(b, {"symbol": "S150", "qty": 1, "limit": p0 * 0.97, "stop": p0 * 0.9, "target": p0 * 1.1,
+                  "entry": "wait", "expires": until})
+    seen = {}
+
+    def runner(system, user, max_tokens=8000, model=None, tools=None, return_meta=False):
+        if "Buy plan (prices" in user:
+            d = _json.loads(user.split("\n", 1)[1])
+            seen["waiting"] = [w["symbol"] for w in d["waiting_orders"]]
+            c = d["buy_plan"][0]
+            price = c["price"]
+            return _json.dumps({"summary": "s", "stocks": [
+                {"symbol": c["symbol"], "decision": "wait", "wait_for": "pullback", "wait_limit": round(price * 0.97, 2),
+                 "wait_days": 3}],
+                "waiting_orders": [{"symbol": "S150", "action": "cancel", "reason": "dilution filing"}]}), {}, {}
+        return fake_top_pick_runner()(system, user, max_tokens, model, tools, return_meta)
+    e.claude_runner = runner
+    e.tick()
+    st = e.get_state()
+    assert seen["waiting"] == ["S150"]
+    s0 = st["plan_review"]["stocks"][0]
+    assert s0["decision"] == "wait" and s0["wait_limit"] and s0["wait_until"] > dt_.date.today().isoformat()
+    assert not [o for o in b.open_orders() if o["symbol"] == "S150"]           # canceled by the review
+
+
+def test_downtrend_pauses_buy_plan_and_alerts():
+    from app import alerts as _al
+    config.TOP_PICK_TIMES_ET = ["00:00"]
+    config.ALPACA_KEY_ID = "k"
+    e = make_engine()
+    config.PAUSE_BUYS_IN_DOWNTREND = True
+    sent = []
+    orig = _al.send
+    _al.send = lambda title, body, **k: sent.append(title)
+    try:
+        e.state["regime"] = {"level": "uptrend"}
+        e.tick()
+        st = e.get_state()
+        assert st["regime"]["level"] == "downtrend"
+        assert "downtrend" in st["plan_review"]["summary"] and st["top_pick"]["decision"] == "none"
+        assert "Market downtrend: new buys paused" in sent
+    finally:
+        _al.send = orig
+        config.PAUSE_BUYS_IN_DOWNTREND = False
+
+
+def test_early_review_reason_on_sharp_drop():
+    from app import trading as _tr
+    from app.engine import ET as _ET
+    e = make_engine()
+    orig = _tr.portfolio
+    try:
+        _tr.portfolio = lambda b: {"positions": [{"symbol": "AAA", "day_pct": -0.062}, {"symbol": "BBB", "day_pct": -0.01}]}
+        assert e._early_review_reason(dt_.datetime(2026, 12, 4, 9, 40, tzinfo=_ET)) is None   # too soon after open
+        r = e._early_review_reason(dt_.datetime(2026, 12, 4, 10, 5, tzinfo=_ET))
+        assert r == "AAA is down 6.2% today"
+        _tr.portfolio = lambda b: {"positions": [{"symbol": "BBB", "day_pct": -0.02}]}
+        assert e._early_review_reason(dt_.datetime(2026, 12, 4, 10, 5, tzinfo=_ET)) is None
+    finally:
+        _tr.portfolio = orig
+
+
+def test_light_review_when_nothing_fits():
+    """With no buy candidates but a waiting order, the review uses the cheaper model and fewer searches."""
+    from app import toppick
+    seen = {}
+    orig = toppick.run_plan
+
+    def spy_run_plan(items, *a, **k):
+        seen["items"], seen["model"], seen["searches"] = items, k.get("model"), k.get("max_searches")
+        return {"summary": "kept", "stocks": [], "waiting_decisions": [], "sources": [], "model": k.get("model")}
+    config.SAVE_WHEN_FULL = True
+    config.LIGHT_REVIEW_MODEL, config.LIGHT_REVIEW_SEARCHES = "cheap-model", 2
+    toppick.run_plan = spy_run_plan
+    try:
+        e = make_engine()
+        from app import sizing, trading
+        o_bp, o_w, o_pf = sizing.buy_plan, trading.waiting_orders, trading.portfolio
+        sizing.buy_plan = lambda *a, **k: {"items": [], "skipped": [], "free_cash": 5}
+        trading.waiting_orders = lambda b: [{"symbol": "VCEL", "id": "x", "limit": 59.0}]
+        trading.portfolio = lambda b: {"positions": [], "pending": [], "account": {"equity": 500, "cash": 5,
+                                                                                   "buying_power": 5}, "mode": "paper"}
+        try:
+            e.run_plan_review("manual", e.get_state().get("picks") or [{"symbol": "VCEL"}], "2026-12-04")
+        finally:
+            sizing.buy_plan, trading.waiting_orders, trading.portfolio = o_bp, o_w, o_pf
+        assert seen.get("items") == [] and seen["model"] == "cheap-model" and seen["searches"] == 2
+    finally:
+        toppick.run_plan = orig
+
+
+def test_earnings_for_holdings_lookup_and_estimate():
+    e = make_engine()
+    assert e._earnings_for("FAR").endswith("(BMO)")                     # found further out
+    est = e._earnings_for("ZZZ")                                         # not listed: estimated from the 8-K 2.02
+    assert "estimated" in est and est[:10] > dt_.date.today().isoformat()
+    dt_.date.fromisoformat(est[:10])
+
+
+def test_review_weighs_waiting_order_cash():
+    """With a waiting order holding the cash, the review also sees what that cash could buy, and a
+    BUY NOW for such a stock only stands if the order is canceled."""
+    from app import toppick, sizing, trading
+    seen = {}
+
+    def fake_run_plan(items, *a, **k):
+        seen["syms"] = [(i["symbol"], i.get("only_if_cancel")) for i in items]
+        return {"summary": "swap the order", "model": "m", "sources": [],
+                "stocks": [{"symbol": "EXLS", "decision": "buy_now", "plan": {}, "headline": "better now"}],
+                "waiting_decisions": [{"symbol": "VCEL", "action": "keep", "reason": "still fine"}]}
+
+    def fake_plan(pf, st, prof):
+        free = not any(o.get("id") == "w1" for o in pf.get("pending") or [])
+        return {"items": [{"symbol": "EXLS", "entry": 46.2, "stop": 43.9, "target": 51.3}] if free else [],
+                "skipped": [], "free_cash": 120 if free else 5}
+    e = make_engine()
+    orig = (toppick.run_plan, sizing.buy_plan, trading.waiting_orders, trading.portfolio, trading.cancel)
+    toppick.run_plan, sizing.buy_plan = fake_run_plan, fake_plan
+    trading.waiting_orders = lambda b: [{"symbol": "VCEL", "id": "w1", "limit": 59.0}]
+    trading.portfolio = lambda b: {"positions": [], "pending": [{"id": "w1", "symbol": "VCEL"}],
+                                   "account": {"equity": 500, "cash": 120, "buying_power": 120}, "mode": "paper"}
+    trading.cancel = lambda b, i: None
+    try:
+        e.run_plan_review("manual", e.get_state().get("picks") or [{"symbol": "EXLS"}], "2026-12-07")
+        assert seen["syms"] == [("EXLS", ["VCEL"])]
+        st = e.get_state()["plan_review"]
+        exls = next(x for x in st["stocks"] if x["symbol"] == "EXLS")
+        assert exls["decision"] == "wait"          # order was kept, so EXLS can't be a buy today
+    finally:
+        toppick.run_plan, sizing.buy_plan, trading.waiting_orders, trading.portfolio, trading.cancel = orig
+
+
+def test_parse_json_repairs_once():
+    from app import clients
+    bad = '{"positions": [{"symbol": "LTH", "reason": "a close below "the 20-day" average"}]}'
+    calls = []
+
+    def fixer(system, text, **k):
+        calls.append(1)
+        return ('{"positions": [{"symbol": "LTH", "reason": "a close below \\"the 20-day\\" average"}]}', {})
+    data = clients.parse_json(bad, runner=fixer, model="m")
+    assert data["positions"][0]["symbol"] == "LTH" and calls == [1]
+    assert clients.parse_json('text {"a": 1} more')["a"] == 1      # good JSON: no repair call
+
+
+def test_track_record_saves_features_at_call_time():
+    from app import tracker
+    e = make_engine()
+    for _ in range(3):
+        e.tick()
+    recs = tracker.load()
+    assert recs, "the AI run logs its top 10 and the screen's top 10"
+    f = recs[0].get("features") or {}
+    for k in ("rsi", "atr_pct", "r1m", "r3m", "off_high", "score"):
+        assert k in f, k
+    # review calls also get the latest earnings surprise and insider activity
+    sym = recs[0]["symbol"]
+    e._track([dict(symbol=sym, kind="skip", price=10.0)])
+    sk = [r for r in tracker.load() if r["kind"] == "skip"][0]
+    assert sk["features"]["eps_surprise_pct"] == 20.0 and sk["features"]["eps_beats_of_4"] == 1
+    assert sk["features"]["insider_buys_90d"] == 1 and sk["features"]["insider_sells_90d"] == 1
