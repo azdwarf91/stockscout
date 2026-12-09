@@ -40,6 +40,9 @@ higher), so exiting a loser costs less than exiting a winner held under a year. 
 the account mode is paper.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
+- Routine insider selling (steady executive sales in a fast-growing stock after a big run) is weak \
+evidence and is common to most momentum stocks, so it rarely separates a holding from an alternative. \
+Unusual selling (several top executives at once, a sudden change of pattern) or insider buying matter.
 
 Be specific, like a trader explaining a decision to a colleague:
 - In every reason, name the BEST alternative you considered for that holding and the specific \
