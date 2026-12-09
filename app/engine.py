@@ -276,6 +276,10 @@ class Engine:
             return None
         lt, db, pb = s.get("latestTrade") or {}, s.get("dailyBar") or {}, s.get("prevDailyBar") or {}
         price = lt.get("p") or db.get("c")
+        # outside the session the latest trade is a thin after-hours print; the daily bar's close is the
+        # official regular-session close
+        if not (self.clock or {}).get("is_open") and db.get("c"):
+            price = db["c"]
         if not price:
             return None
         return {"price": price, "day_volume": db.get("v"), "day_high": db.get("h"),
@@ -671,7 +675,7 @@ class Engine:
             except Exception as e:
                 log.warning("track record update failed: %s", e)
             try:
-                for sym, msg in exits.check_watch(trading.portfolio(self.alpaca)["positions"]):
+                for sym, msg in exits.check_watch(self._at_official_close(trading.portfolio(self.alpaca)["positions"])):
                     alerts.send(f"{sym}: early-exit trigger hit", f"{sym} {msg}. Claude set this trigger in its "
                                 "last review. The next midday review will sell it or explain why not. "
                                 "You can also sell it yourself with Sell now.", priority="high",
@@ -854,6 +858,21 @@ class Engine:
                      "You sold": "Sold", "Sold": "Sold"}.get(reason)
             title, body, tags, email, prio = alerts.describe_fill(f, meta.get(f["order_id"]), label)
             alerts.send(title, body, priority=prio, tags=tags, email=email)
+
+    def _at_official_close(self, positions):
+        """Positions priced at today's official close (the daily bar), not Alpaca's latest price, which
+        after 4pm ET can be a thin after-hours trade. A watch trigger like 'a close below $X' must use
+        the real close."""
+        try:
+            snaps = self.alpaca.snapshots([p["symbol"] for p in positions]) or {}
+        except Exception as e:
+            log.info("official close: %s", e)
+            snaps = {}
+        out = []
+        for p in positions:
+            c = ((snaps.get(p["symbol"]) or {}).get("dailyBar") or {}).get("c")
+            out.append(dict(p, price=float(c)) if c else p)
+        return out
 
     def price_now(self, sym):
         f = self.feat_cache.get(sym) or self.features_for(sym)

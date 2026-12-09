@@ -186,6 +186,10 @@ async def t_swap(request):
 
 async def t_review(request):
     def go(_):
+        if not (engine.clock or {}).get("is_open"):
+            return {"ok": False, "error": "The market is closed. After-hours prices come from a few thin trades and "
+                    "can be well off the real closing price, and any change would wait for the open anyway. "
+                    "The next review runs automatically at midday on the next market day."}
         engine.force_review = True
         engine._status(review_queued=True)
         return {"ok": True, "msg": "Position review queued; it takes about a minute."}
