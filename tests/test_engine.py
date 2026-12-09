@@ -391,3 +391,16 @@ def test_track_record_saves_features_at_call_time():
     sk = [r for r in tracker.load() if r["kind"] == "skip"][0]
     assert sk["features"]["eps_surprise_pct"] == 20.0 and sk["features"]["eps_beats_of_4"] == 1
     assert sk["features"]["insider_buys_90d"] == 1 and sk["features"]["insider_sells_90d"] == 1
+
+
+def test_after_hours_uses_official_close():
+    e = make_engine()
+    snap = {"latestTrade": {"p": 45.95}, "dailyBar": {"c": 45.46, "t": "2026-12-09T05:00:00Z"},
+            "prevDailyBar": {"c": 45.90}}
+    e.clock = {"is_open": True}
+    assert e._snap(snap)["price"] == 45.95
+    e.clock = {"is_open": False}
+    assert e._snap(snap)["price"] == 45.46                   # not the thin after-hours trade
+    e.alpaca.snapshots = lambda syms: {"EXLS": snap}
+    out = e._at_official_close([{"symbol": "EXLS", "price": 45.00}, {"symbol": "ZZZ", "price": 10.0}])
+    assert out[0]["price"] == 45.46 and out[1]["price"] == 10.0
