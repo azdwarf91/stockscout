@@ -10,7 +10,11 @@ import logging
 import os
 import threading
 
+from zoneinfo import ZoneInfo
+
 from . import config
+
+ET = ZoneInfo("America/New_York")
 
 log = logging.getLogger("costs")
 _lock = threading.Lock()
@@ -62,7 +66,7 @@ def add(model, usage, today=None):
     """Record one call. Never raises: cost tracking must not break a review."""
     try:
         cost = price_of(model, usage)
-        day = (today or dt.date.today()).isoformat()
+        day = (today or dt.datetime.now(ET).date()).isoformat()
         with _lock:
             d = load()
             d.setdefault("since", day)
@@ -83,7 +87,7 @@ def summary(start=None, today=None, d=None):
     """Totals for the scorecard. start = scorecard start date (YYYY-MM-DD). AI_COST_BEFORE in .env
     adds spend from before tracking began (from the Anthropic Console), so the net return is complete."""
     d = load() if d is None else d
-    today = today or dt.date.today()
+    today = today or dt.datetime.now(ET).date()
     days = d.get("days") or {}
     month = today.strftime("%Y-%m")
     tracked = sum(v for k, v in days.items() if not start or k >= start)
