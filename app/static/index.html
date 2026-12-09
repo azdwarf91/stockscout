@@ -712,7 +712,7 @@ async function loadScorecard() {
     <div class="tile"><div class="l">Difference</div><div class="v ${cls(vs && vs.difference)}">${vs ? (vs.difference >= 0 ? "+" : "") + (vs.difference * 100).toFixed(1) + " pts" : "–"}</div>
       ${vs ? `<div class="note">SPY would be worth ${money(vs.spy_equivalent)}</div>` : ""}</div>
     ${vs && vs.ai_cost ? `<div class="tile"><div class="l">After AI costs</div><div class="v ${cls(vs.net_difference)}">${(vs.net_difference >= 0 ? "+" : "") + (vs.net_difference * 100).toFixed(1)} pts</div>
-      <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.complete ? "" : ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env`}</div></div>` : ""}
+      <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.complete ? "" : vs.ai_cost.since ? ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env` : " · <b>counting starts with the next AI call</b>"}</div></div>` : ""}
     <div class="tile"><div class="l">Closed trades</div><div class="v">${st.count || 0}${st.count ? ` <span class="note">· ${(st.win_rate * 100).toFixed(0)}% wins</span>` : ""}</div>
       ${st.count ? `<div class="note">Realized ${sign(st.total_pnl)}${st.avg_r != null ? ` · avg ${st.avg_r >= 0 ? "+" : ""}${st.avg_r}R` : ""}</div>` : ""}</div></div>`;
   const tr = (j.trades || []).length ? `<h3>Closed trades</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Exit reason</th><th>Bought</th><th>Sold</th><th>Days</th><th>Buy</th><th>Sell</th><th>P&amp;L</th><th>R</th><th>Managed</th></tr></thead><tbody>` +
@@ -850,7 +850,7 @@ function renderBuyPlan(bp) {
       <td><b>${i.shares}</b></td><td>${money(i.dollars)}</td><td>${(i.pct_equity * 100).toFixed(0)}%</td><td class="down">${money(i.risk)}</td>
       <td>${money(i.entry_low)}–${i.entry != null ? Number(i.entry).toFixed(2) : "–"}</td><td>${money(i.stop)}</td><td>${money(i.target)}</td>
       <td style="white-space:normal;min-width:84px">${i.review && i.review.decision === "wait" && i.review.wait_limit
-        ? `<button class="btn-trade btn-sm" data-pullback="${esc(i.symbol)}" data-limit="${i.review.wait_limit}" data-until="${esc(i.review.wait_until)}" data-risk="${i.risk}" data-shares="${i.shares}" title="Leave a limit order at Claude's pullback price">Place pullback order</button>`
+        ? `<button class="btn-trade btn-sm" data-pullback="${esc(i.symbol)}" data-limit="${i.review.wait_limit}" data-until="${esc(i.review.wait_until)}" data-risk="${i.risk}" data-shares="${i.shares}" data-stop="${i.stop}" data-target="${i.target}" title="Leave a limit order at Claude's pullback price">Place pullback order</button>`
         : `<button class="btn-trade btn-sm" data-trade="${esc(i.symbol)}" data-qty="${i.shares}">Trade</button>`}
         <button class="btn-sm" data-pdetail="${esc(i.symbol)}" style="margin-top:4px">Details</button></td></tr>
       <tr class="pdetail" data-sym="${esc(i.symbol)}" ${openPlan.has(i.symbol) ? "" : "hidden"}><td colspan="11">${planDetails(i, bp)}</td></tr>`).join("") + `</tbody></table></div>` : "";
@@ -933,6 +933,9 @@ function openTrade(sym, budget, planQty, pullback, swapPlan) {
   $("tdWaitRow").hidden = !pullback;
   if (pullback) {
     $("tdLimit").value = r2(pullback.limit);
+    // the Buy plan's reviewed stop and target (they can differ from the card's: Claude's review and the stop floor)
+    if (pullback.stop > 0) $("tdStop").value = r2(pullback.stop);
+    if (pullback.target > 0) $("tdTarget").value = r2(pullback.target);
     // keep the risk the Buy plan set aside for this stock; the lower price means more shares for it
     const per = pullback.limit - (num("tdStop") || 0);
     $("tdQty").value = per > 0 ? Math.max(pullback.shares || 1, Math.floor(pullback.risk / per)) : (pullback.shares || 1);
@@ -1020,7 +1023,8 @@ async function saveExits() {
 document.addEventListener("click", async (e) => {
   const pbk = e.target.closest("[data-pullback]");
   if (pbk) return openTrade(pbk.dataset.pullback, null, null, {limit: Number(pbk.dataset.limit), until: pbk.dataset.until,
-    risk: Number(pbk.dataset.risk), shares: Number(pbk.dataset.shares)});
+    risk: Number(pbk.dataset.risk), shares: Number(pbk.dataset.shares),
+    stop: Number(pbk.dataset.stop), target: Number(pbk.dataset.target)});
   const pdb = e.target.closest("[data-pdetail]");
   if (pdb) { const r = document.querySelector(`tr.pdetail[data-sym="${pdb.dataset.pdetail}"]`); if (r) { r.hidden = !r.hidden; r.hidden ? openPlan.delete(pdb.dataset.pdetail) : openPlan.add(pdb.dataset.pdetail); } return; }
   const cm = e.target.closest("[data-cmp]");
