@@ -404,3 +404,29 @@ def test_after_hours_uses_official_close():
     e.alpaca.snapshots = lambda syms: {"EXLS": snap}
     out = e._at_official_close([{"symbol": "EXLS", "price": 45.00}, {"symbol": "ZZZ", "price": 10.0}])
     assert out[0]["price"] == 45.46 and out[1]["price"] == 10.0
+
+
+def test_downtrend_cancels_waiting_buys():
+    from app import config
+    e = make_engine()
+    orders = [
+        {"id": "1", "symbol": "GCT", "side": "buy", "client_order_id": "ss-w20261215-abc", "filled_qty": "0", "limit_price": "68"},
+        {"id": "2", "symbol": "MGNI", "side": "buy", "client_order_id": "ss-w20261216-def", "filled_qty": "0", "limit_price": "29"},
+        {"id": "3", "symbol": "EXLS", "side": "sell", "client_order_id": "x", "filled_qty": "0"},
+        {"id": "4", "symbol": "ABC", "side": "buy", "client_order_id": "manual-1", "filled_qty": "0"},
+    ]
+    gone = []
+    e.alpaca.open_orders = lambda: orders
+    e.alpaca.cancel_order = lambda oid: gone.append(oid)
+    sent = []
+    import app.engine as eng
+    orig = eng.alerts.send
+    eng.alerts.send = lambda title, body, **k: sent.append((title, body))
+    try:
+        config.TRADING_ENABLED, config.PAUSE_BUYS_IN_DOWNTREND = True, True
+        config.ALPACA_KEY_ID = config.ALPACA_KEY_ID or "test"
+        e._regime_alert("caution", "downtrend")
+    finally:
+        eng.alerts.send = orig
+    assert gone == ["1", "2"]                     # only Stock Scout's unfilled buys
+    assert "GCT, MGNI" in sent[0][1]
