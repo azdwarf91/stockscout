@@ -37,7 +37,9 @@ already caps the loss.
 before the stop; do not let that alone justify holding.
 - Taxes: in a LIVE account a realized loss can offset taxable gains (short-term gains are taxed \
 higher), so exiting a loser costs less than exiting a winner held under a year. Ignore taxes when \
-the account mode is paper.
+the account mode is paper. Otherwise treat a paper account EXACTLY like real money: it is a test \
+of the real decisions, so "paper account" is never a reason to swap or not to swap. The market \
+regime alone is not a reason either; judge each holding against its alternatives.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
 - Routine insider selling (steady executive sales in a fast-growing stock after a big run) is weak \

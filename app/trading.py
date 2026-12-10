@@ -450,6 +450,23 @@ def cancel_expired_wait_orders(broker, today):
     return done
 
 
+def cancel_waiting_buys(broker, why):
+    """Cancel every unfilled buy order Stock Scout placed (pullback, good-till-canceled or day). Used
+    when the market turns to a downtrend: the backtest showed entries in a downtrend lose money."""
+    done = []
+    for o in broker.open_orders():
+        cid = o.get("client_order_id") or ""
+        if o["side"] != "buy" or not cid.startswith("ss-") or float(o.get("filled_qty") or 0) > 0:
+            continue
+        try:
+            broker.cancel_order(o["id"])
+            log_event("buy_canceled", o["symbol"], {"id": o["id"], "limit": o.get("limit_price")}, result=why)
+            done.append(o["symbol"])
+        except BrokerError as e:
+            log_event("buy_canceled", o["symbol"], {"id": o["id"]}, error=str(e))
+    return done
+
+
 def waiting_orders(broker):
     """Open, unfilled pullback orders with their bracket levels."""
     orders = broker.open_orders()

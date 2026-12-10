@@ -365,11 +365,19 @@ class Engine:
         if not (config.PAUSE_BUYS_IN_DOWNTREND and old and new and old != new):
             return
         if new == "downtrend":
+            canceled = []
+            if config.TRADING_ENABLED and config.ALPACA_KEY_ID:
+                try:
+                    canceled = trading.cancel_waiting_buys(self.alpaca, "market entered a downtrend")
+                except Exception as e:
+                    self._error("cancel buys in downtrend", e)
+            note = (f" Waiting buy orders canceled: {', '.join(canceled)}." if canceled
+                    else " There were no waiting buy orders to cancel.")
             alerts.send("Market downtrend: new buys paused",
                         "The S&P 500 has moved into a downtrend (below its 200-day average, with the 50-day under "
-                        "the 200-day). Stock Scout will not suggest new buys until it recovers. Your positions keep "
-                        "their stops. Any pullback orders still waiting could fill: consider canceling them.",
-                        tags=["warning"], email=True)
+                        "the 200-day). Stock Scout will not suggest new buys until it recovers, because the backtest "
+                        "showed entries in a downtrend lose money. Your positions keep their stops." + note,
+                        priority="high", tags=["warning"], email=True)
         elif old == "downtrend":
             alerts.send("Market recovering: buy suggestions resume",
                         f"The S&P 500 is out of its downtrend (now: {new}). The Buy plan is back on.",
