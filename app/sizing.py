@@ -21,7 +21,7 @@ def account_snapshot(pf):
     """Equity, free cash and risk already committed, from a trading.portfolio() result."""
     a = pf["account"]
     equity = float(a["equity"] or 0)
-    cash = float(a["cash"] or 0)
+    cash = float(a["cash"] or 0) + float((pf.get("core") or {}).get("value") or 0)   # idle cash parked in the core fund
     open_risk, notes, sector_value = 0.0, [], {}
     for p in pf["positions"]:
         stop = (p.get("stop") or {}).get("price")

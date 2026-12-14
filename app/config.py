@@ -72,6 +72,12 @@ TRADING_PIN = _s("TRADING_PIN")          # if set, required to place/change/canc
 TRADING_MODE = "paper" if "paper" in ALPACA_TRADING_URL else "LIVE"
 # Place Claude-reviewed buys (BUY NOW, or WAIT with a pullback price) automatically after each plan
 # review. Paper accounts only unless AUTO_BUY_LIVE is also set. Each order is re-checked first.
+# Idle cash is parked in an S&P 500 fund instead of sitting in cash; sold as needed to pay for buys.
+CORE_ETF = _s("CORE_ETF", "SPY").upper()
+CORE_ENABLED = _s("CORE_ENABLED", "true").lower() in ("1", "true", "yes")
+CORE_MIN_TRADE = float(os.environ.get("CORE_MIN_TRADE") or 20)
+# Extra yardsticks on the scorecard besides the S&P 500
+BENCHMARKS = [b.strip().upper() for b in _s("BENCHMARKS", "MTUM,IWM").split(",") if b.strip()]
 AUTO_BUY = _s("AUTO_BUY", "true").lower() in ("1", "true", "yes")
 AUTO_BUY_LIVE = _s("AUTO_BUY_LIVE", "false").lower() in ("1", "true", "yes")
 AUTO_BUY_MAX_PER_DAY = int(os.environ.get("AUTO_BUY_MAX_PER_DAY") or 3)

@@ -157,8 +157,14 @@ def preview(broker, params, context=None):
             numbers["reward"] = round(n["qty"] * (n["target"] - n["limit"]), 2)
         if n["stop"] and n["target"]:
             numbers["reward_risk"] = round((n["target"] - n["limit"]) / (n["limit"] - n["stop"]), 2)
-        if cost > bp:
-            errors.append(f"Cost ${cost:,.2f} is more than your buying power ${bp:,.2f}.")
+        core_val = core_value(broker) if config.CORE_ENABLED and n["symbol"] != config.CORE_ETF else 0.0
+        if cost > bp and bp + core_val >= cost and clock.get("is_open"):
+            info.append(f"Stock Scout will first sell about ${cost - bp + 1:,.2f} of {config.CORE_ETF} "
+                        "(where idle cash is kept) to pay for this.")
+        elif cost > bp:
+            errors.append(f"Cost ${cost:,.2f} is more than your buying power ${bp:,.2f}"
+                          + (f" (idle cash is in {config.CORE_ETF}, which can only be sold while the market "
+                             "is open)" if core_val and not clock.get("is_open") else "") + ".")
         elif numbers["pct_buying_power"] and numbers["pct_buying_power"] > config.BIG_ORDER_WARN_PCT:
             warnings.append(f"This uses {numbers['pct_buying_power']:.0f}% of your buying power.")
 
@@ -237,7 +243,59 @@ def preview(broker, params, context=None):
             "mode": config.TRADING_MODE, "market_open": bool(clock.get("is_open"))}
 
 
+def core_value(broker):
+    try:
+        p = next((x for x in broker.positions() if x["symbol"] == config.CORE_ETF), None)
+        return float(p["market_value"]) if p else 0.0
+    except BrokerError:
+        return 0.0
+
+
+def core_trade(broker, side, dollars, why):
+    """Buy or sell a dollar amount of the core fund (fractional shares, market order, today only)."""
+    dollars = round(float(dollars), 2)
+    if dollars < 1:
+        return None
+    body = {"symbol": config.CORE_ETF, "notional": f"{dollars:.2f}", "side": side, "type": "market",
+            "time_in_force": "day", "client_order_id": f"ss-core-{uuid.uuid4().hex[:16]}"}
+    try:
+        o = broker.submit_order(body)
+    except BrokerError as e:
+        log_event(f"core_{side}", config.CORE_ETF, body, error=str(e))
+        raise
+    log_event(f"core_{side}", config.CORE_ETF, body, result=why)
+    return o
+
+
+def ensure_cash(broker, cost):
+    """Before a buy: if buying power is short, sell just enough of the core fund to cover it."""
+    if not config.CORE_ENABLED:
+        return 0.0
+    bp = float(broker.account().get("buying_power") or 0)
+    short = cost - bp
+    if short <= 0:
+        return 0.0
+    if not broker.clock().get("is_open"):
+        return 0.0
+    have = core_value(broker)
+    if have <= 0:
+        return 0.0
+    amt = min(have, short + 1.0)
+    if amt < short:
+        return 0.0                        # not enough in the fund either; preview will say so
+    core_trade(broker, "sell", amt, f"cash for a buy costing ${cost:,.2f}")
+    t0 = time.time()
+    while time.time() - t0 < 10:
+        if float(broker.account().get("buying_power") or 0) >= cost:
+            break
+        time.sleep(0.7)
+    return amt
+
+
 def place(broker, params, context=None):
+    n0 = normalize(params)
+    if n0["symbol"] != config.CORE_ETF and n0["limit"] and n0["qty"]:
+        ensure_cash(broker, n0["qty"] * n0["limit"])
     pv = preview(broker, params, context)
     if not pv["ok"]:
         raise BrokerError("; ".join(pv["errors"]))
@@ -279,8 +337,13 @@ def portfolio(broker):
     orders = broker.open_orders()
     eq, last_eq = float(acct.get("equity") or 0), float(acct.get("last_equity") or 0)
     pending_syms = {o["symbol"] for o in orders if o["side"] == "buy"}
-    pos_out = []
+    pos_out, core = [], None
     for p in positions:
+        if config.CORE_ENABLED and p["symbol"] == config.CORE_ETF:
+            core = {"symbol": p["symbol"], "qty": float(p["qty"]), "avg": float(p["avg_entry_price"]),
+                    "price": float(p.get("current_price") or 0), "value": float(p.get("market_value") or 0),
+                    "pl": float(p.get("unrealized_pl") or 0), "day_pct": float(p.get("change_today") or 0)}
+            continue
         # After a bracket's buy fills, Alpaca keeps the stop leg "held" (it watches the price itself)
         ex = _exit_orders(orders, p["symbol"], include_held=p["symbol"] not in pending_syms)
         pos_out.append({"symbol": p["symbol"], "qty": float(p["qty"]), "avg": float(p["avg_entry_price"]),
@@ -290,7 +353,7 @@ def portfolio(broker):
                         "stop": ex["stop"], "target": ex["target"]})
     pending = []
     for o in orders:
-        if o["side"] != "buy":
+        if o["side"] != "buy" or (config.CORE_ENABLED and o["symbol"] == config.CORE_ETF):
             continue
         held = [x for x in orders if x["symbol"] == o["symbol"] and x["side"] == "sell" and x["status"] == "held"]
         ex = _exit_orders(held, o["symbol"], include_held=True)
@@ -300,12 +363,13 @@ def portfolio(broker):
                         "auto_cancel": cid.startswith("ss-d-"), "wait_until": we.isoformat() if we else None})
     pos_syms = {p["symbol"] for p in positions}
     other = [_slim(o) for o in orders if o["side"] == "sell" and o["symbol"] not in pos_syms
+             and not (config.CORE_ENABLED and o["symbol"] == config.CORE_ETF)
              and not (o["status"] == "held" and o["symbol"] in pending_syms)]
     return {"mode": config.TRADING_MODE, "pin_required": bool(config.TRADING_PIN),
             "account": {"equity": eq, "last_equity": last_eq, "day_pl": eq - last_eq,
                         "buying_power": float(acct.get("buying_power") or 0),
                         "cash": float(acct.get("cash") or 0), "status": acct.get("status")},
-            "positions": pos_out, "pending": pending, "other_orders": other, "log": read_log(15)}
+            "positions": pos_out, "pending": pending, "other_orders": other, "log": read_log(15), "core": core}
 
 
 # ------------------------------------------------------------------ manage
@@ -456,7 +520,8 @@ def cancel_waiting_buys(broker, why):
     done = []
     for o in broker.open_orders():
         cid = o.get("client_order_id") or ""
-        if o["side"] != "buy" or not cid.startswith("ss-") or float(o.get("filled_qty") or 0) > 0:
+        if o["side"] != "buy" or not cid.startswith("ss-") or cid.startswith("ss-core-") \
+                or float(o.get("filled_qty") or 0) > 0:
             continue
         try:
             broker.cancel_order(o["id"])

@@ -94,6 +94,8 @@ def closed_trades(fills, meta, events, archive):
     lots = defaultdict(deque)
     trades = []
     for f in _merge_partials(fills):
+        if config.CORE_ENABLED and f["symbol"] == config.CORE_ETF:
+            continue                       # the core fund is the account's parking spot, not a trade
         sym, qty, price = f["symbol"], float(f["qty"]), float(f["price"])
         if f["side"] == "buy":
             lots[sym].append([qty, price, f["transaction_time"]])
@@ -204,7 +206,28 @@ def ai_hindsight(fills, events, price_now):
     return out
 
 
-def build(broker, spy_closes_fn, price_now):
+def core_pnl(fills, price):
+    """Gain or loss on the core fund so far: realized from its sales plus unrealized on what's held."""
+    lots, realized = deque(), 0.0
+    for f in sorted([f for f in fills if f["symbol"] == config.CORE_ETF], key=lambda x: x["transaction_time"]):
+        q, p = float(f["qty"]), float(f["price"])
+        if f["side"] == "buy":
+            lots.append([q, p])
+            continue
+        while q > 1e-9 and lots:
+            take = min(lots[0][0], q)
+            realized += take * (p - lots[0][1])
+            lots[0][0] -= take
+            q -= take
+            if lots[0][0] <= 1e-9:
+                lots.popleft()
+    held = sum(l[0] for l in lots)
+    unreal = sum(l[0] * ((price or l[1]) - l[1]) for l in lots)
+    return {"held_qty": held, "realized": round(realized, 2), "unrealized": round(unreal, 2),
+            "total": round(realized + unreal, 2)}
+
+
+def build(broker, spy_closes_fn, price_now, bench_fn=None):
     """spy_closes_fn(start_date) -> (baseline_close, latest_price); price_now(symbol) -> float."""
     fills, _, meta = sync_fills(broker)
     events = list(reversed(trading.read_log(2000)))
@@ -225,6 +248,17 @@ def build(broker, spy_closes_fn, price_now):
                       "spy_return": spy_now / spy_base - 1}
                 vs["difference"] = vs["account_return"] - vs["spy_return"]
                 vs["spy_equivalent"] = round(base * (1 + vs["spy_return"]), 2)
+                if config.CORE_ENABLED and any(f["symbol"] == config.CORE_ETF for f in fills):
+                    cp = core_pnl(fills, spy_now if config.CORE_ETF == "SPY" else price_now(config.CORE_ETF))
+                    vs["core"] = dict(cp, symbol=config.CORE_ETF)
+                    vs["trading_pnl"] = round(equity - base - cp["total"], 2)
+                if bench_fn and config.BENCHMARKS:
+                    try:
+                        vs["benchmarks"] = [
+                            {"symbol": sym, "return": now / b0 - 1, "difference": vs["account_return"] - (now / b0 - 1)}
+                            for sym, (b0, now) in bench_fn(start, config.BENCHMARKS).items() if b0 and now]
+                    except Exception as e:
+                        log.info("benchmarks: %s", e)
                 try:
                     from . import costs
                     c = costs.summary(start)

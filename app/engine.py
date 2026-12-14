@@ -834,6 +834,49 @@ class Engine:
             return None
         return ", ".join(f"{p['symbol']} is down {abs(p['day_pct']) * 100:.1f}% today" for p in hits)
 
+    def rebalance_core(self, is_open):
+        """About once an hour while the market is open: put idle cash (beyond the cash reserve and what
+        waiting orders need) into the core S&P 500 fund. Buys sell from it as needed (trading.ensure_cash)."""
+        if not (config.CORE_ENABLED and is_open and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return None
+        if self._minutes_since("last_core_check") < 60:
+            return None
+        self.meta["last_core_check"] = iso(now_utc())
+        pf = trading.portfolio(self.alpaca)
+        if any(o["symbol"] == config.CORE_ETF for o in self.alpaca.open_orders()):
+            return None                                  # a core order is still working
+        a = pf["account"]
+        reserve = a["equity"] * config.CASH_RESERVE_PCT / 100
+        idle = min(a["buying_power"], a["cash"] - sizing.account_snapshot(dict(pf, core=None))["pending_cost"]) - reserve
+        if idle >= config.CORE_MIN_TRADE:
+            trading.core_trade(self.alpaca, "buy", idle - 1, "idle cash")
+            log.info("core: parked $%.2f in %s", idle - 1, config.CORE_ETF)
+            return round(idle - 1, 2)
+        return 0.0
+
+    def bench_closes(self, start, symbols):
+        """{symbol: (close before start, latest price)} for the extra scorecard yardsticks."""
+        c = self.meta.get("bench_base") or {}
+        if c.get("start") != start or set(c.get("base", {})) != set(symbols):
+            d0 = dt.date.fromisoformat(start)
+            bars = self.alpaca.daily_bars(symbols, dt.datetime.combine(d0 - dt.timedelta(days=10), dt.time(), UTC),
+                                          now_utc() - dt.timedelta(minutes=16))
+            base = {}
+            for sym in symbols:
+                b = bars.get(sym) or []
+                before = [x for x in b if x["t"][:10] < start]
+                base[sym] = (before[-1] if before else (b[0] if b else {})).get("c")
+            c = {"start": start, "base": base}
+            self.meta["bench_base"] = c
+            self._save_json("meta.json", self.meta)
+        snaps = self.alpaca.snapshots(symbols) or {}
+        out = {}
+        for sym in symbols:
+            sn = snaps.get(sym) or {}
+            now = (sn.get("latestTrade") or {}).get("p") or (sn.get("dailyBar") or {}).get("c")
+            out[sym] = (c["base"].get(sym), now)
+        return out
+
     def manage_exits(self, is_open):
         if is_open and self._minutes_since("last_exit_check") >= config.SCAN_MINUTES:
             if self._minutes_since("last_scan") >= 5:
@@ -941,6 +984,8 @@ class Engine:
             return
         events = list(reversed(trading.read_log(300)))
         for f in new:
+            if config.CORE_ENABLED and f["symbol"] == config.CORE_ETF:
+                continue                     # idle cash moving in/out of the core fund: no alert
             if parse_ts(f["transaction_time"]) < parse_ts(start):
                 continue
             if f.get("type") == "partial_fill":
@@ -988,7 +1033,7 @@ class Engine:
         now = time.time()
         if getattr(self, "_sc_cache", None) and now - self._sc_cache[0] < 120:
             return self._sc_cache[1]
-        sc = scorecard.build(self.alpaca, self.spy_closes, self.price_now)
+        sc = scorecard.build(self.alpaca, self.spy_closes, self.price_now, bench_fn=self.bench_closes)
         try:
             sc["track"] = tracker.summary()
         except Exception as e:
@@ -1222,6 +1267,10 @@ class Engine:
                 self.manage_exits(is_open)
             except Exception as e:
                 self._error("exit manager", e)
+            try:
+                self.rebalance_core(is_open)
+            except Exception as e:
+                self._error("core fund", e)
 
         if config.ANTHROPIC_API_KEY and self.shortlist and (not warming_up or self.force_ai):
             ai_due = self.force_ai or self.state.get("picks_source") != "ai" or \
