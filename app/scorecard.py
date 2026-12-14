@@ -93,7 +93,7 @@ def closed_trades(fills, meta, events, archive):
     """FIFO-match buys and sells into round trips."""
     lots = defaultdict(deque)
     trades = []
-    for f in sorted(fills, key=lambda x: x["transaction_time"]):
+    for f in _merge_partials(fills):
         sym, qty, price = f["symbol"], float(f["qty"]), float(f["price"])
         if f["side"] == "buy":
             lots[sym].append([qty, price, f["transaction_time"]])
@@ -125,6 +125,27 @@ def closed_trades(fills, meta, events, archive):
                        "reason": sell_reason(f, meta, events), "managed": managed,
                        "source": ((rec or {}).get("plan_at_buy") or {}).get("source")})
     return trades
+
+
+def _merge_partials(fills):
+    """One order can fill in pieces (a 2-share stop filled as 1 + 1). Combine the pieces of each sell
+    order into one fill at the average price, so a single exit counts as one trade."""
+    out, by_order = [], {}
+    for f in sorted(fills, key=lambda x: x["transaction_time"]):
+        oid = f.get("order_id")
+        if f["side"] != "sell" or not oid:
+            out.append(f)
+            continue
+        if oid in by_order:
+            m = by_order[oid]
+            q0, q1 = float(m["qty"]), float(f["qty"])
+            m["price"] = (q0 * float(m["price"]) + q1 * float(f["price"])) / (q0 + q1)
+            m["qty"] = q0 + q1
+            continue
+        m = dict(f)
+        by_order[oid] = m
+        out.append(m)
+    return out
 
 
 def _find_archive(archive, sym, entry_time):
