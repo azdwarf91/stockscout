@@ -138,3 +138,70 @@ def test_merge_open_orders_real_shape():
     assert sorted(o["id"] for o in m) == ["s1", "t1"]
     ex = trading._exit_orders(m, "PLMR", include_held=True)
     assert ex["stop"]["price"] == 153.5 and ex["target"]
+
+
+def test_pullback_order_tag_and_expiry(b):
+    p = price(b)
+    until = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+    pv = trading.preview(b, {"symbol": "S001", "qty": 2, "limit": p * 0.97, "stop": p * 0.92, "target": p * 1.1,
+                             "entry": "wait", "expires": until})
+    assert pv["ok"] and pv["order"]["client_order_id"].startswith("ss-w" + until.replace("-", ""))
+    assert pv["order"]["time_in_force"] == "gtc" and any("Pullback order" in x for x in pv["info"])
+    o = trading.place(b, {"symbol": "S001", "qty": 2, "limit": p * 0.97, "stop": p * 0.92, "target": p * 1.1,
+                          "entry": "wait", "expires": until})["order"]
+    w = trading.waiting_orders(b)
+    assert w[0]["symbol"] == "S001" and w[0]["until"] == until and w[0]["stop"]
+    assert trading.portfolio(b)["pending"][0]["wait_until"] == until
+    assert trading.cancel_stale_day_entries(b, dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)) == []  # not a day order
+    assert trading.cancel_expired_wait_orders(b, dt.date.fromisoformat(until)) == []          # still valid on its last day
+    assert trading.cancel_expired_wait_orders(b, dt.date.fromisoformat(until) + dt.timedelta(days=1)) == ["S001"]
+    assert b.orders[o["id"]]["status"] == "canceled"
+    # bad expiry -> plain good-until-canceled
+    pv = trading.preview(b, {"symbol": "S001", "qty": 1, "limit": p, "entry": "wait", "expires": "nope"})
+    assert pv["order"]["client_order_id"].startswith("ss-g-")
+
+
+def test_guardrails_stop_floor_and_min_reward_risk():
+    from app import toppick, config
+    config.MIN_REWARD_RISK, config.MIN_STOP_ATR = 1.8, 1.5
+    # VCEL-like: AI stop only ~1 ATR below the buy price -> widened
+    dec, plan, wl, notes = toppick.apply_guardrails(
+        "wait", {"entry_low": 59.5, "entry_high": 61.41, "stop": 59.4, "target": 70.0}, 61.0, 2.2, 59.0)
+    assert plan["stop"] == round(61.41 - 3.3, 2) and any("widened" in n for n in notes)
+    # PGNY-like: buy_now at 1.5:1 -> wait with a pullback price where it reaches 1.8:1
+    dec, plan, wl, notes = toppick.apply_guardrails(
+        "buy_now", {"entry_low": 35.78, "entry_high": 36.60, "stop": 34.23, "target": 40.10}, 36.6, 1.0)
+    assert dec == "wait" and wl and 34.23 < wl < 36.6
+    assert abs((40.10 - wl) / (wl - 34.23) - 1.8) < 0.02
+    # a good setup passes untouched
+    dec, plan, wl, notes = toppick.apply_guardrails(
+        "buy_now", {"entry_low": 98, "entry_high": 100, "stop": 94, "target": 112}, 100, 3.0)
+    assert dec == "buy_now" and not notes and plan["stop"] == 94
+
+
+def test_preview_warns_tight_stop_and_low_reward_risk():
+    from app import trading, config
+    from tests.fakes import FakeBroker
+    config.MIN_REWARD_RISK, config.MIN_STOP_ATR = 1.8, 1.5
+    b = FakeBroker()
+    sym = next(iter(b.data))
+    r = trading.preview(b, {"symbol": sym, "qty": 1, "limit": 36.60, "stop": 34.23, "target": 40.10},
+                        {"atr": 2.0})
+    w = " ".join(r["warnings"])
+    assert "below Stock Scout's 1.8:1 minimum" in w and "normal daily range" in w
+
+
+def test_partial_fills_of_one_stop_are_one_trade():
+    from app import scorecard
+    fills = [
+        {"id": "b1", "order_id": "B", "symbol": "EXLS", "side": "buy", "qty": "2", "price": "46.14",
+         "transaction_time": "2026-12-07T15:00:00Z"},
+        {"id": "s1", "order_id": "S", "symbol": "EXLS", "side": "sell", "qty": "1", "price": "43.89",
+         "transaction_time": "2026-12-14T18:00:00Z"},
+        {"id": "s2", "order_id": "S", "symbol": "EXLS", "side": "sell", "qty": "1", "price": "43.87",
+         "transaction_time": "2026-12-14T18:00:01Z"},
+    ]
+    t = scorecard.closed_trades(fills, {"S": {"type": "stop"}}, [], [])
+    assert len(t) == 1 and t[0]["qty"] == 2 and t[0]["reason"] == "Stop"
+    assert abs(t[0]["exit"] - 43.88) < 1e-9 and abs(t[0]["pnl"] - (43.88 - 46.14) * 2) < 0.01
+    assert fills[1]["qty"] == "1"                     # the stored fills are not changed
