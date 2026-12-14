@@ -458,3 +458,44 @@ def test_ai_is_told_which_stocks_the_account_can_hold():
     from app import ai
     pk = ai.build_packet([dict(r, fits_account=False) for r in e.shortlist[:1]], None, {})
     assert pk["candidates"][0]["fits_account"] is False
+
+
+def test_auto_place_only_reviewed_calls(monkeypatch):
+    import app.engine as eng
+    from app import config
+    e = make_engine()
+    monkeypatch.setattr(config, "AUTO_BUY", True)
+    monkeypatch.setattr(config, "TRADING_ENABLED", True)
+    monkeypatch.setattr(config, "ALPACA_KEY_ID", "k")
+    monkeypatch.setattr(config, "TRADING_MODE", "paper")
+    monkeypatch.setattr(config, "AUTO_BUY_MAX_PER_DAY", 3)
+    items = [
+        {"symbol": "AXGN", "shares": 1, "entry": 61.0, "stop": 57.58, "target": 70.74,
+         "review": {"decision": "wait", "wait_limit": 61.0, "wait_until": "2026-12-21"}},
+        {"symbol": "WMG", "shares": 1, "entry": 33.75, "stop": 31.61, "target": 36.74,
+         "review": {"decision": "wait", "rule": True, "wait_limit": 33.44, "wait_until": "2026-12-17"}},
+        {"symbol": "BAD", "shares": 1, "entry": 10.0, "stop": 9.9, "target": 10.1,
+         "review": {"decision": "buy_now"}},
+        {"symbol": "NOW", "shares": 2, "entry": 20.0, "stop": 18.0, "target": 25.0,
+         "review": {"decision": "buy_now"}},
+    ]
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": []})
+    monkeypatch.setattr(eng.sizing, "buy_plan", lambda pf, st, pr: {"items": items})
+    def preview(b, p, ctx):
+        warn = ["Reward:risk at $10.00 is 1.0:1, below Stock Scout's 1.8:1 minimum."] if p["symbol"] == "BAD" else []
+        return {"ok": True, "errors": [], "warnings": warn + ["Market caution: be pickier"], "numbers": {"risk": 3.42}}
+    placed = []
+    monkeypatch.setattr(eng.trading, "preview", preview)
+    monkeypatch.setattr(eng.trading, "place", lambda b, p, ctx: placed.append(p) or {"order": {"id": "x"}})
+    monkeypatch.setattr(eng.exits, "remember_plan", lambda s, c: None)
+    sent = []
+    monkeypatch.setattr(eng.alerts, "send", lambda t, b, **k: sent.append(t))
+    got = e.auto_place("2026-12-14")
+    assert got == ["AXGN", "NOW"]                                   # not the rule-only WMG, not BAD
+    assert placed[0]["entry"] == "wait" and placed[0]["limit"] == 61.0 and placed[0]["expires"] == "2026-12-21"
+    assert placed[1]["entry"] == "day" and placed[1]["qty"] == 2
+    assert "Order placed: AXGN" in sent and any("skipped" in t for t in sent)
+    assert e.auto_place("2026-12-14") == []                          # not placed twice the same day
+    monkeypatch.setattr(config, "TRADING_MODE", "LIVE")
+    monkeypatch.setattr(config, "AUTO_BUY_LIVE", False)
+    assert e.auto_place("2026-12-15") == []                          # never on a live account by default
