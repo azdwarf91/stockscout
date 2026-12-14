@@ -356,6 +356,8 @@ def claude(system, user, max_tokens=6000, model=None, tools=None, return_meta=Fa
                         d[kk] = d.get(kk, 0) + vv
         content = j.get("content", [])
         blocks.extend(content)
+        if j.get("stop_reason") == "max_tokens":
+            log.warning("model reply hit the %d-token limit and was cut off", max_tokens)
         if j.get("stop_reason") != "pause_turn":
             break
         messages = messages + [{"role": "assistant", "content": content}]
@@ -383,10 +385,18 @@ FIX_JSON_SYSTEM = ("You repair broken JSON. Return ONLY the same data as one val
                    "inside strings, add missing commas or brackets, change nothing else.")
 
 
-def parse_json(text, runner=None, model=None, max_tokens=8000):
-    """The JSON object in a model reply. Long replies sometimes contain a stray quote or a missing comma;
-    if the reply doesn't parse, ask the model once to repair it (only then does it cost a call)."""
+def parse_json(text, runner=None, model=None, max_tokens=8000, require=None):
+    """The JSON object in a model reply. Long replies sometimes contain a stray quote or a missing comma,
+    or are cut off; if the reply doesn't parse, ask the model once to repair it (only then does it cost
+    a call). require = the top-level key the caller needs (e.g. "picks"): a result without it is treated
+    as a failure, so a cut-off reply can't pass off one inner object as the whole answer."""
     def extract(t):
+        d = _extract(t)
+        if require and (not isinstance(d, dict) or require not in d):
+            raise ValueError(f"reply has no '{require}'")
+        return d
+
+    def _extract(t):
         t = (t or "").strip()
         m = re.search(r"\{.*\}", t, re.S)
         if not m:
@@ -397,9 +407,11 @@ def parse_json(text, runner=None, model=None, max_tokens=8000):
         except ValueError as first:
             for i in [k for k, ch in enumerate(s) if ch == "{"][1:]:
                 try:
-                    return json.loads(s[i:])
+                    d = json.loads(s[i:])
                 except ValueError:
                     continue
+                if not require or (isinstance(d, dict) and require in d):
+                    return d
             raise first
     try:
         return extract(text)

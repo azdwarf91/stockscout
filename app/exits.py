@@ -413,7 +413,7 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
     text, usage = runner(SYSTEM, "Positions:\n" + json.dumps({"account_mode": pf["mode"], "market_regime": regime,
                                                                "positions": items}, default=str),
                          max_tokens=6000, model=config.POSITION_REVIEW_MODEL)
-    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL, require="positions")
     by = {p["symbol"]: p for p in pf["positions"]}
     done, notes = [], []
     for a in data.get("positions", []):

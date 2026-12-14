@@ -121,6 +121,10 @@ class Engine:
             errs = self.state["status"].setdefault("errors", [])
             errs.append({"at": iso(now_utc()), "where": where, "msg": str(e)[:300]})
             del errs[:-5]
+        # a brief outage of Alpaca or another service while the market is closed (weekend maintenance is
+        # common) puts nothing at risk; show it on the page but don't send hourly phone alerts about it
+        if "failed after" in str(e) and not (self.clock or {}).get("is_open"):
+            return
         alerts.error(where, str(e))
 
     # ------------------------------------------------------------ data refresh
@@ -463,6 +467,7 @@ class Engine:
         try:
             syms = [r["symbol"] for r in self.shortlist]
             enrich = self.enrich(syms)
+            self._mark_affordable(self.shortlist)
             res = self.ai_runner(self.shortlist, self.spy_feat, enrich)
             by_sym = {r["symbol"]: r for r in self.shortlist}
             picks = []
@@ -736,6 +741,16 @@ class Engine:
             return not sizing.buy_plan(pf, self.get_state(), self.profiles)["items"]
         except Exception:
             return False
+
+    def _mark_affordable(self, rows):
+        """Tell the AI which candidates this account could hold at least one share of."""
+        try:
+            snap = sizing.account_snapshot(trading.portfolio(self.alpaca)) if self.alpaca else None
+        except Exception as e:
+            log.info("affordability: %s", e)
+            snap = None
+        for r in rows:
+            r["fits_account"] = not (snap and sizing.too_expensive(snap, r.get("plan") or {}))
 
     def _early_review_reason(self, now_et):
         """A holding down EARLY_REVIEW_DROP_PCT or more today, 15+ minutes after the open."""

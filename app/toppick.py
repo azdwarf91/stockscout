@@ -362,7 +362,7 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
     text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
                                max_tokens=10000, model=model or config.TOP_PICK_MODEL, tools=tools, return_meta=True)
-    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL, require="stocks")
     by_item = {it["symbol"]: it for it in items}
     stocks = []
     for s in data.get("stocks", []):

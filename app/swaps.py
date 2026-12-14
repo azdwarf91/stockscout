@@ -154,9 +154,30 @@ def _affordable(cand, cash, risk):
     return not stop or price - stop <= risk
 
 
+def _just_sold(minutes=60):
+    """Symbols sold in the last hour (AI exit, swap sell or Sell now), from the trade log."""
+    now = dt.datetime.now(dt.timezone.utc)
+    out = set()
+    for e in trading.read_log(200):
+        if e.get("error") or e.get("action") not in ("ai_exit", "sell_now", "swap_sell"):
+            continue
+        if e["action"] == "ai_exit" and "price" not in (e.get("details") or {}):
+            continue                      # an exit-level change, not a sale
+        try:
+            if now - dt.datetime.fromisoformat(e["at"]) <= dt.timedelta(minutes=minutes):
+                out.add(e["symbol"])
+        except (KeyError, ValueError):
+            pass
+    return out
+
+
 def review(engine, runner=None):
     runner = runner or clients.claude
     pf = trading.portfolio(engine.alpaca)
+    # a position the exit manager (or you) just sold can still be listed for a moment while the sale
+    # fills; comparing it would recommend swapping a stock you no longer own
+    closing = _just_sold()
+    pf["positions"] = [p for p in pf["positions"] if p["symbol"] not in closing]
     recs = exits.track(pf["positions"])
     for p in pf["positions"]:
         r = recs.get(p["symbol"], {})
@@ -204,7 +225,7 @@ def review(engine, runner=None):
                "holdings": items}
     text, usage = runner(SYSTEM, "Data:\n" + json.dumps(payload, default=str), max_tokens=5000,
                          model=config.SWAP_REVIEW_MODEL)
-    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL, require="holdings")
     allowed = {c["symbol"]: {a["symbol"]: a for a in c["candidates"]} for c in sets}
     used, out = set(), []
     for h in data.get("holdings", []):

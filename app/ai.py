@@ -25,6 +25,11 @@ case is mainly technical.
 and high volatility.
 - Plain English, specific, no hype. 2-4 sentence thesis.
 - conviction: 1 (marginal) to 5 (high).
+- The investor's account is small. Each candidate has "fits_account": false means even one share \
+risks more than the account's per-trade limit (or costs more than its one-stock limit), so it can \
+never be bought here. Make at least 7 of your 10 picks stocks with fits_account true, as long as \
+that many are worth buying; do not pad the list with weak ones to reach 7. Judge them on the same \
+merits; being affordable is not a reason to like a stock.
 - Respect the market regime given with SPY: in "caution" be pickier and lower conviction; in \
 "downtrend" cap conviction at 3 and say in market_note that breakouts fail more often now.
 
@@ -67,6 +72,7 @@ def build_packet(shortlist, spy, enrich):
             "analysts": e.get("recommendation"),
             "news_7d": [n["headline"] for n in (e.get("news") or [])[:6]],
             "default_plan": r["plan"],
+            "fits_account": r.get("fits_account", True),
         })
     spy_txt = None
     if spy:
@@ -98,8 +104,8 @@ def run(shortlist, spy, enrich):
     packet = build_packet(shortlist, spy, enrich)
     user = ("Today's shortlist (prices are ~15 minutes delayed):\n" +
             json.dumps(packet, separators=(",", ":"), default=str))
-    text, usage = clients.claude(SYSTEM, user)
-    data = clients.parse_json(text, runner=clients.claude, model=config.LIGHT_REVIEW_MODEL)
+    text, usage = clients.claude(SYSTEM, user, max_tokens=10000)   # 10 picks with full write-ups
+    data = clients.parse_json(text, runner=clients.claude, model=config.LIGHT_REVIEW_MODEL, require="picks")
     by_sym = {r["symbol"]: r for r in shortlist}
     picks = []
     for p in data.get("picks", []):
