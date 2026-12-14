@@ -430,3 +430,31 @@ def test_downtrend_cancels_waiting_buys():
         eng.alerts.send = orig
     assert gone == ["1", "2"]                     # only Stock Scout's unfilled buys
     assert "GCT, MGNI" in sent[0][1]
+
+
+def test_cut_off_reply_is_not_mistaken_for_an_inner_object():
+    from app import clients
+    cut = '{"market_note":"x","picks":[{"symbol":"AAA","conviction":3},{"symbol":"BBB","plan":{"stop":1}},{"symbol":"CC'
+    calls = []
+    def fixer(system, text, **k):
+        calls.append(1)
+        return ('{"picks":[{"symbol":"AAA"}]}', {})
+    d = clients.parse_json(cut, runner=fixer, require="picks")
+    assert calls and d["picks"][0]["symbol"] == "AAA"          # repaired, not {"stop":1}
+    # a reply that parses fine needs no repair
+    assert clients.parse_json('{"picks":[]}', runner=fixer, require="picks") == {"picks": []} and len(calls) == 1
+
+
+def test_ai_is_told_which_stocks_the_account_can_hold():
+    e = make_engine()
+    seen = {}
+    def runner(shortlist, spy, enrich):
+        seen.update({r["symbol"]: r.get("fits_account") for r in shortlist})
+        return {"market_note": "", "picks": []}
+    e.ai_runner = runner
+    for _ in range(3):
+        e.tick()
+    assert seen and all(isinstance(v, bool) for v in seen.values())
+    from app import ai
+    pk = ai.build_packet([dict(r, fits_account=False) for r in e.shortlist[:1]], None, {})
+    assert pk["candidates"][0]["fits_account"] is False
