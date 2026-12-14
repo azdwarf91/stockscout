@@ -499,3 +499,23 @@ def test_auto_place_only_reviewed_calls(monkeypatch):
     monkeypatch.setattr(config, "TRADING_MODE", "LIVE")
     monkeypatch.setattr(config, "AUTO_BUY_LIVE", False)
     assert e.auto_place("2026-12-15") == []                          # never on a live account by default
+
+
+def test_rebalance_core_parks_idle_cash(monkeypatch):
+    import app.engine as eng
+    from app import config
+    e = make_engine()
+    monkeypatch.setattr(config, "CORE_ENABLED", True)
+    monkeypatch.setattr(config, "TRADING_ENABLED", True)
+    monkeypatch.setattr(config, "ALPACA_KEY_ID", "k")
+    monkeypatch.setattr(config, "CASH_RESERVE_PCT", 10)
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {
+        "account": {"equity": 500.0, "cash": 250.0, "buying_power": 120.0}, "positions": [],
+        "pending": [{"qty": "2", "limit_price": "60", "filled_qty": "0", "stop": None}], "core": None})
+    e.alpaca.open_orders = lambda: []
+    bought = []
+    monkeypatch.setattr(eng.trading, "core_trade", lambda b, side, amt, why: bought.append((side, amt)))
+    assert e.rebalance_core(True) == 69.0                   # min(120, 250-120) - 50 reserve - 1
+    assert bought == [("buy", 69.0)]
+    assert e.rebalance_core(True) is None                   # once an hour at most
+    assert e.rebalance_core(False) is None                  # never while closed
