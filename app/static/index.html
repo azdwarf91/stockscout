@@ -573,11 +573,14 @@ async function loadPortfolio() {
   $("modebadge").hidden = false; $("modebadge").textContent = m === "paper" ? "PAPER" : "LIVE MONEY"; $("modebadge").className = "mode " + m;
   $("acctsub").textContent = m === "paper" ? "Alpaca paper trading (simulated money)" : "Alpaca LIVE account (real money)";
   const a = j.account;
+  const sign2 = (x) => (x >= 0 ? "+" : "−") + money(Math.abs(x));
   const tiles = `<div class="tiles">
     <div class="tile"><div class="l">Equity</div><div class="v">${money(a.equity)}</div></div>
     <div class="tile"><div class="l">Today</div><div class="v ${cls(a.day_pl)}">${a.day_pl >= 0 ? "+" : "−"}${money(Math.abs(a.day_pl))}</div></div>
     <div class="tile"><div class="l">Buying power</div><div class="v">${money(a.buying_power)}</div></div>
-    <div class="tile"><div class="l">Cash</div><div class="v">${money(a.cash)}</div></div></div>`;
+    <div class="tile"><div class="l">Cash</div><div class="v">${money(a.cash)}</div></div>
+    ${j.core ? `<div class="tile"><div class="l">Idle cash in ${esc(j.core.symbol)}</div><div class="v">${money(j.core.value)}</div>
+      <div class="note">${sign2(j.core.pl)} · sold automatically to pay for buys</div></div>` : ""}</div>`;
   const ex = (x) => x ? money(x.price) + (x.limit ? ` <span class="meta">(lim ${money(x.limit)})</span>` : "") : `<span class="meta">none</span>`;
   const mg = j.manager || {};
   const mgLine = `<div class="rowbtn note" style="margin:0 0 8px">
@@ -710,7 +713,9 @@ async function loadScorecard() {
     <div class="tile"><div class="l">Your account</div><div class="v ${cls(vs && vs.account_return)}">${vs ? pct(vs.account_return) : "–"}</div></div>
     <div class="tile"><div class="l">S&amp;P 500 (SPY), same period</div><div class="v ${cls(vs && vs.spy_return)}">${vs ? pct(vs.spy_return) : "–"}</div></div>
     <div class="tile"><div class="l">Difference</div><div class="v ${cls(vs && vs.difference)}">${vs ? (vs.difference >= 0 ? "+" : "") + (vs.difference * 100).toFixed(1) + " pts" : "–"}</div>
-      ${vs ? `<div class="note">SPY would be worth ${money(vs.spy_equivalent)}</div>` : ""}</div>
+      ${vs ? `<div class="note">SPY would be worth ${money(vs.spy_equivalent)}${(vs.benchmarks || []).map((b) =>
+        ` · vs ${esc(b.symbol)} (${pct(b.return)}): ${(b.difference >= 0 ? "+" : "") + (b.difference * 100).toFixed(1)} pts`).join("")}</div>` : ""}
+      ${vs && vs.core ? `<div class="note">Split: ${esc(vs.core.symbol)} (idle cash) ${sign(vs.core.total)} · stock trades ${sign(vs.trading_pnl)}</div>` : ""}</div>
     ${vs && vs.ai_cost ? `<div class="tile"><div class="l">After AI costs</div><div class="v ${cls(vs.net_difference)}">${(vs.net_difference >= 0 ? "+" : "") + (vs.net_difference * 100).toFixed(1)} pts</div>
       <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.complete ? "" : vs.ai_cost.since ? ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env` : " · <b>counting starts with the next AI call</b>"}</div></div>` : ""}
     <div class="tile"><div class="l">Closed trades</div><div class="v">${st.count || 0}${st.count ? ` <span class="note">· ${(st.win_rate * 100).toFixed(0)}% wins</span>` : ""}</div>
@@ -861,7 +866,7 @@ function renderBuyPlan(bp) {
     ${src ? `<div class="note" style="margin-top:6px">Review sources: ${src}</div>` : ""}
     <div class="note" style="margin-top:6px">${bp.mode === "fill" ? "In rank order, each stock gets up to the per-stock risk limit until the total risk budget or cash is used; one stock per industry."
       : "Ranked by the screen and Claude's top 10; one stock per industry; each sized with your rules after the ones above it."}
-    Claude reviews the plan each market morning (7:30am PT): BUY NOW, WAIT (shown) or SKIP (moved to Skipped). On the paper account, the orders Claude approves are placed automatically right after each review (you get an alert for each; cancel any you disagree with). Rows marked (rule) were not reviewed by Claude and are never placed automatically.</div></div>`;
+    Claude reviews the plan each market morning (7:30am PT): BUY NOW, WAIT (shown) or SKIP (moved to Skipped). Cash not needed for stocks or waiting orders is kept in an S&P 500 fund and sold as needed. On the paper account, the orders Claude approves are placed automatically right after each review (you get an alert for each; cancel any you disagree with). Rows marked (rule) were not reviewed by Claude and are never placed automatically.</div></div>`;
 }
 
 function findCtx(sym) {
