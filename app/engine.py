@@ -649,6 +649,75 @@ class Engine:
                 ([f"Skip: {', '.join(skips)}"] if skips else [])
         alerts.send("Buy plan reviewed", " · ".join(parts) + ("\n" + res["summary"] if res["summary"] else ""), tags=["star"])
         log.info("plan review (%s): %s", slot, parts)
+        try:
+            self.auto_place(today)
+        except Exception as e:
+            self._error("automatic buy orders", e)
+
+    AUTO_BLOCK = ("below Stock Scout's", "Stop is only", "Market downtrend", "Earnings on",
+                  "above the plan's buy zone", "No stop-loss", "that's a wide stop")
+
+    def auto_place(self, today):
+        """After a plan review: place the orders Claude approved (BUY NOW, or WAIT with a pullback price),
+        exactly as the Buy plan sizes them. Never a rule-only row. Paper only unless AUTO_BUY_LIVE.
+        Each order goes through the same checks as the Trade form and is skipped on any rule warning."""
+        if not (config.AUTO_BUY and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return []
+        if config.TRADING_MODE != "paper" and not config.AUTO_BUY_LIVE:
+            log.info("automatic buys: live account and AUTO_BUY_LIVE is off")
+            return []
+        pf = trading.portfolio(self.alpaca)
+        plan = sizing.buy_plan(pf, self.get_state(), self.profiles)
+        if plan.get("paused"):
+            return []
+        done_today = (self.meta.get("auto_buys") or {}).get(today, [])
+        placed, notes = [], []
+        for i in plan["items"]:
+            rv = i.get("review") or {}
+            sym = i["symbol"]
+            if rv.get("rule") or rv.get("decision") not in ("buy_now", "wait") or sym in done_today:
+                continue
+            if len(done_today) + len(placed) >= config.AUTO_BUY_MAX_PER_DAY:
+                notes.append(f"{sym}: daily limit of {config.AUTO_BUY_MAX_PER_DAY} automatic orders reached")
+                break
+            if rv["decision"] == "wait":
+                if not (rv.get("wait_limit") and rv.get("wait_until")):
+                    continue                      # a WAIT without a price is for the next review
+                params = {"symbol": sym, "qty": i["shares"], "limit": rv["wait_limit"], "stop": i["stop"],
+                          "target": i["target"], "entry": "wait", "expires": rv["wait_until"]}
+            else:
+                params = {"symbol": sym, "qty": i["shares"], "limit": i["entry"], "stop": i["stop"],
+                          "target": i["target"], "entry": "day"}
+            ctx = self.trade_context(sym)
+            pv = trading.preview(self.alpaca, params, ctx)
+            bad = pv["errors"] + [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
+            if bad:
+                notes.append(f"{sym}: not placed. {bad[0]}")
+                trading.log_event("auto_buy_skipped", sym, params, result=bad[0])
+                continue
+            try:
+                res = trading.place(self.alpaca, params, ctx)
+                exits.remember_plan(sym, ctx)
+            except Exception as e:
+                notes.append(f"{sym}: Alpaca refused the order ({e})")
+                continue
+            trading.log_event("auto_buy", sym, params, result=(res.get("order") or {}).get("id"))
+            n = pv.get("numbers") or {}
+            kind = (f"pullback order at {alerts.money(params['limit'])}, good through {params['expires']}"
+                    if params["entry"] == "wait" else f"buy at up to {alerts.money(params['limit'])}, today only")
+            alerts.send(f"Order placed: {sym}",
+                        f"{params['qty']} share(s), {kind}. Stop {alerts.money(params['stop'])}, target "
+                        f"{alerts.money(params['target'])}. Risk {alerts.money(n.get('risk') or 0)}. Placed automatically "
+                        "from Claude's review; cancel it on the site if you disagree.", tags=["shopping_cart"])
+            placed.append(sym)
+        if placed:
+            ab = self.meta.setdefault("auto_buys", {})
+            self.meta["auto_buys"] = {today: ab.get(today, []) + placed}
+            self._save_json("meta.json", self.meta)
+        if notes:
+            alerts.send("Automatic orders: some skipped", "\n".join(notes), priority="low", tags=["warning"])
+        log.info("automatic buys: placed %s; %s", placed, notes)
+        return placed
 
     def top_pick_due(self, is_open):
         if self.force_top_pick:

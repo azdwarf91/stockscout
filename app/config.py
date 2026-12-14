@@ -70,6 +70,11 @@ SEC_USER_AGENT = _s("SEC_USER_AGENT", "StockScout personal research tool stocksc
 TRADING_ENABLED = _s("TRADING_ENABLED", "true").lower() in ("1", "true", "yes")
 TRADING_PIN = _s("TRADING_PIN")          # if set, required to place/change/cancel orders
 TRADING_MODE = "paper" if "paper" in ALPACA_TRADING_URL else "LIVE"
+# Place Claude-reviewed buys (BUY NOW, or WAIT with a pullback price) automatically after each plan
+# review. Paper accounts only unless AUTO_BUY_LIVE is also set. Each order is re-checked first.
+AUTO_BUY = _s("AUTO_BUY", "true").lower() in ("1", "true", "yes")
+AUTO_BUY_LIVE = _s("AUTO_BUY_LIVE", "false").lower() in ("1", "true", "yes")
+AUTO_BUY_MAX_PER_DAY = int(os.environ.get("AUTO_BUY_MAX_PER_DAY") or 3)
 BIG_ORDER_WARN_PCT = _f("BIG_ORDER_WARN_PCT", 25)   # warn (not block) above this % of buying power
 
 # --- Exit manager ---
