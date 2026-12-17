@@ -469,6 +469,7 @@ def test_auto_place_only_reviewed_calls(monkeypatch):
     monkeypatch.setattr(config, "ALPACA_KEY_ID", "k")
     monkeypatch.setattr(config, "TRADING_MODE", "paper")
     monkeypatch.setattr(config, "AUTO_BUY_MAX_PER_DAY", 3)
+    monkeypatch.setattr(config, "ARM_ORDERS", False)
     items = [
         {"symbol": "AXGN", "shares": 1, "entry": 61.0, "stop": 57.58, "target": 70.74,
          "review": {"decision": "wait", "wait_limit": 61.0, "wait_until": "2026-12-21"}},
@@ -519,3 +520,55 @@ def test_rebalance_core_parks_idle_cash(monkeypatch):
     assert bought == [("buy", 69.0)]
     assert e.rebalance_core(True) is None                   # once an hour at most
     assert e.rebalance_core(False) is None                  # never while closed
+
+
+def test_pullback_orders_are_armed_then_sent(monkeypatch, tmp_path):
+    import app.engine as eng
+    from app import config, trading
+    e = make_engine()
+    for k, v in {"AUTO_BUY": True, "TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "TRADING_MODE": "paper",
+                 "ARM_ORDERS": True, "ARM_PCT": 2.0, "DISARM_PCT": 4.0, "DATA_DIR": str(tmp_path)}.items():
+        monkeypatch.setattr(config, k, v)
+    item = {"symbol": "AXGN", "shares": 1, "entry": 61.0, "stop": 57.58, "target": 70.74,
+            "review": {"decision": "wait", "wait_limit": 61.0, "wait_until": "2026-12-21"}}
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": []})
+    monkeypatch.setattr(eng.sizing, "buy_plan", lambda pf, st, pr: {"items": [item]})
+    monkeypatch.setattr(eng.trading, "preview", lambda b, p, c: {"ok": False, "errors": ["Cost $61.00 is more than your buying power $1.00."],
+                                                                  "warnings": [], "numbers": {}})
+    placed = []
+    monkeypatch.setattr(eng.trading, "place", lambda b, p, c: placed.append(p) or {"order": {"id": "x"}})
+    monkeypatch.setattr(eng.exits, "remember_plan", lambda s, c: None)
+    monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
+    price = {"AXGN": 65.0}
+    monkeypatch.setattr(e, "price_now", lambda s: price.get(s))
+    assert e.auto_place("2026-12-17") == ["AXGN"]
+    assert placed == [] and trading.load_armed()[0]["limit"] == 61.0        # held, not sent: 6.6% away
+    assert e.manage_armed(True) == {"sent": [], "rearmed": []}
+    price["AXGN"] = 62.0                                                     # within 2% of $61
+    assert e.manage_armed(True)["sent"] == ["AXGN"]
+    assert placed[0]["limit"] == 61.0 and placed[0]["entry"] == "wait" and trading.load_armed() == []
+    # a live pullback order that drifts 4%+ above its limit is pulled back and re-armed
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": [
+        {"id": "o9", "symbol": "VCEL", "client_order_id": "ss-w20261221-x", "qty": "2", "limit_price": "60",
+         "stop": {"price": 56.5}, "target": {"price": 69}, "wait_until": "2026-12-21"}]})
+    canceled = []
+    monkeypatch.setattr(eng.trading, "cancel", lambda b, oid: canceled.append(oid))
+    price["VCEL"] = 62.9
+    assert e.manage_armed(True)["rearmed"] == ["VCEL"] and canceled == ["o9"]
+    a = trading.load_armed()[0]
+    assert a["symbol"] == "VCEL" and a["qty"] == 2 and a["stop"] == 56.5 and a["expires"] == "2026-12-21"
+
+
+def test_armed_orders_show_as_pending_and_cancel(monkeypatch, tmp_path):
+    from app import config, trading, sizing
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    trading.arm({"symbol": "SLDE", "qty": 2, "limit": 25.1, "stop": 23.6, "target": 28.5, "expires": "2026-12-24"})
+    pend = trading._armed_as_pending()
+    snap = sizing.account_snapshot({"account": {"equity": 480, "cash": 100}, "positions": [], "pending": pend})
+    assert snap["pending_cost"] == 50.2 and abs(snap["open_risk"] - 3.0) < 1e-6     # still counted in risk and cash
+    trading.cancel(None, "armed-SLDE")
+    assert trading.load_armed() == []
+    trading.arm({"symbol": "OLD", "qty": 1, "limit": 10, "stop": 9, "target": 12, "expires": "2026-12-01"})
+    class B:
+        def open_orders(self): return []
+    assert trading.cancel_expired_wait_orders(B(), __import__("datetime").date(2026, 12, 2)) == ["OLD"]

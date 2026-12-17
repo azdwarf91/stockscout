@@ -60,7 +60,7 @@ def test_portfolio_keeps_core_apart_and_counts_it_as_cash():
 def test_ensure_cash_sells_just_enough():
     b = Broker(cash=100, spy_value=200)
     sold = trading.ensure_cash(b, 160)
-    assert abs(sold - 61) < 1e-9 and b.sent[0]["side"] == "sell" and b.sent[0]["symbol"] == "SPY"
+    assert abs(sold - 96) < 1e-9          # 60 short + 35 to keep the 10% reserve as cash + 1 and b.sent[0]["side"] == "sell" and b.sent[0]["symbol"] == "SPY"
     assert trading.ensure_cash(b, 50) == 0.0           # enough buying power: nothing sold
     closed = Broker(cash=100, spy_value=200, open_=False)
     assert trading.ensure_cash(closed, 160) == 0.0     # can't sell while the market is closed
@@ -76,3 +76,22 @@ def test_core_is_not_a_trade_and_its_pnl_is_counted():
     assert scorecard.closed_trades(fills, {}, [], []) == []
     cp = scorecard.core_pnl(fills, 720)
     assert cp["realized"] == 1.0 and abs(cp["unrealized"] - 4.0) < 1e-6 and cp["total"] == 5.0
+
+
+def test_core_buys_with_cash_of_armed_orders(monkeypatch):
+    import app.engine as eng
+    from app import config
+    from tests.test_engine import make_engine
+    e = make_engine()
+    for k, v in {"CORE_ENABLED": True, "TRADING_ENABLED": True, "ALPACA_KEY_ID": "k"}.items():
+        monkeypatch.setattr(config, k, v)
+    pf = {"account": {"equity": 500, "cash": 300, "buying_power": 300}, "positions": [], "core": None,
+          "pending": [{"symbol": "AXGN", "qty": "1", "limit_price": "61", "stop": {"price": 57}, "armed": True},
+                      {"symbol": "SLDE", "qty": "2", "limit_price": "25", "stop": {"price": 23.5}}]}
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: pf)
+    bought = []
+    monkeypatch.setattr(eng.trading, "core_trade", lambda b, side, d, why: bought.append(d))
+    class B:
+        def open_orders(self): return []
+    e.alpaca = B()
+    assert e.rebalance_core(True) == 199.0      # 300 − 50 (live SLDE order) − 50 reserve − 1; armed AXGN not held back
