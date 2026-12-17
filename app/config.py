@@ -78,6 +78,12 @@ CORE_ENABLED = _s("CORE_ENABLED", "true").lower() in ("1", "true", "yes")
 CORE_MIN_TRADE = float(os.environ.get("CORE_MIN_TRADE") or 20)
 # Extra yardsticks on the scorecard besides the S&P 500
 BENCHMARKS = [b.strip().upper() for b in _s("BENCHMARKS", "MTUM,IWM").split(",") if b.strip()]
+# Pullback orders are "armed" (held by Stock Scout, cash stays in the core fund) and only sent to
+# Alpaca once the price is within ARM_PCT of the limit; a sent order that drifts DISARM_PCT above
+# its limit is pulled back and re-armed, freeing its cash again.
+ARM_ORDERS = _s("ARM_ORDERS", "true").lower() in ("1", "true", "yes")
+ARM_PCT = float(os.environ.get("ARM_PCT") or 2.0)
+DISARM_PCT = float(os.environ.get("DISARM_PCT") or 4.0)
 AUTO_BUY = _s("AUTO_BUY", "true").lower() in ("1", "true", "yes")
 AUTO_BUY_LIVE = _s("AUTO_BUY_LIVE", "false").lower() in ("1", "true", "yes")
 AUTO_BUY_MAX_PER_DAY = int(os.environ.get("AUTO_BUY_MAX_PER_DAY") or 3)

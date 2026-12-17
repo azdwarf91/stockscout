@@ -691,6 +691,24 @@ class Engine:
             ctx = self.trade_context(sym)
             pv = trading.preview(self.alpaca, params, ctx)
             bad = pv["errors"] + [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
+            if params["entry"] == "wait" and config.ARM_ORDERS and not self._near_limit(sym, params["limit"]):
+                # hold it here; its cash stays in the core fund until the price comes close
+                bad = [e for e in bad if "buying power" not in e]
+                if bad:
+                    notes.append(f"{sym}: not armed. {bad[0]}")
+                    trading.log_event("auto_buy_skipped", sym, params, result=bad[0])
+                    continue
+                trading.arm(params, "from Claude's review")
+                exits.remember_plan(sym, ctx)
+                trading.log_event("auto_buy", sym, params, result="armed")
+                alerts.send(f"Order placed: {sym}",
+                            f"{params['qty']} share(s), pullback to {alerts.money(params['limit'])}, good through "
+                            f"{params['expires']}. Stop {alerts.money(params['stop'])}, target "
+                            f"{alerts.money(params['target'])}. Held by Stock Scout and sent to Alpaca when the price "
+                            f"comes within {config.ARM_PCT:g}% of the limit, so its cash stays in "
+                            f"{config.CORE_ETF} until then. Cancel it on the site if you disagree.", tags=["shopping_cart"])
+                placed.append(sym)
+                continue
             if bad:
                 notes.append(f"{sym}: not placed. {bad[0]}")
                 trading.log_event("auto_buy_skipped", sym, params, result=bad[0])
@@ -834,6 +852,60 @@ class Engine:
             return None
         return ", ".join(f"{p['symbol']} is down {abs(p['day_pct']) * 100:.1f}% today" for p in hits)
 
+    def _near_limit(self, sym, limit, pct=None):
+        price = self.price_now(sym)
+        pct = config.ARM_PCT if pct is None else pct
+        return bool(price) and price <= float(limit) * (1 + pct / 100)
+
+    def manage_armed(self, is_open):
+        """Every exit check while the market is open: send armed pullback orders to Alpaca once the price
+        is within ARM_PCT of the limit; pull back sent ones that have drifted DISARM_PCT above it (frees
+        their cash for the core fund). Prices here are about 15 minutes delayed, hence the margins."""
+        if not (config.ARM_ORDERS and is_open and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return {"sent": [], "rearmed": []}
+        sent, rearmed = [], []
+        for a in trading.load_armed():
+            sym = a["symbol"]
+            if not self._near_limit(sym, a["limit"]):
+                continue
+            params = {"symbol": sym, "qty": a["qty"], "limit": a["limit"], "stop": a["stop"],
+                      "target": a.get("target"), "entry": "wait", "expires": a.get("expires")}
+            ctx = self.trade_context(sym)
+            pv = trading.preview(self.alpaca, params, ctx)
+            if pv["errors"] and not all("buying power" in e for e in pv["errors"]):
+                trading.log_event("armed_send_failed", sym, params, result=pv["errors"][0])
+                continue
+            try:
+                trading.place(self.alpaca, params, ctx)
+            except Exception as e:
+                trading.log_event("armed_send_failed", sym, params, error=str(e))
+                continue
+            trading.disarm(sym, "sent to Alpaca")
+            sent.append(sym)
+            alerts.send(f"Pullback order sent: {sym}",
+                        f"{sym} is near {alerts.money(a['limit'])}, so the order is now live at Alpaca "
+                        f"({a['qty']} share(s), stop {alerts.money(a['stop'])}).", priority="low", tags=["hourglass"])
+        pf = trading.portfolio(self.alpaca)
+        for o in pf["pending"]:
+            if o.get("armed") or not (o.get("client_order_id") or "").startswith("ss-w"):
+                continue
+            lim = float(o.get("limit_price") or 0)
+            price = self.price_now(o["symbol"])
+            if not (lim and price and price >= lim * (1 + config.DISARM_PCT / 100)) or not o.get("stop"):
+                continue
+            try:
+                trading.cancel(self.alpaca, o["id"])
+            except Exception as e:
+                log.info("re-arm %s: %s", o["symbol"], e)
+                continue
+            trading.arm({"symbol": o["symbol"], "qty": int(float(o["qty"])), "limit": lim,
+                         "stop": o["stop"]["price"], "target": (o.get("target") or {}).get("price"),
+                         "expires": o.get("wait_until")}, f"price {price:.2f} drifted above the limit")
+            rearmed.append(o["symbol"])
+        if sent or rearmed:
+            log.info("armed orders: sent %s, re-armed %s", sent, rearmed)
+        return {"sent": sent, "rearmed": rearmed}
+
     def rebalance_core(self, is_open):
         """About once an hour while the market is open: put idle cash (beyond the cash reserve and what
         waiting orders need) into the core S&P 500 fund. Buys sell from it as needed (trading.ensure_cash)."""
@@ -847,7 +919,9 @@ class Engine:
             return None                                  # a core order is still working
         a = pf["account"]
         reserve = a["equity"] * config.CASH_RESERVE_PCT / 100
-        idle = min(a["buying_power"], a["cash"] - sizing.account_snapshot(dict(pf, core=None))["pending_cost"]) - reserve
+        idle = min(a["buying_power"], a["cash"] - sizing.account_snapshot(dict(
+            pf, core=None, pending=[o for o in pf["pending"] if not o.get("armed")]))["pending_cost"]) - reserve
+        # armed orders hold no cash: theirs stays in the fund until they are sent
         if idle >= config.CORE_MIN_TRADE:
             trading.core_trade(self.alpaca, "buy", idle - 1, "idle cash")
             log.info("core: parked $%.2f in %s", idle - 1, config.CORE_ETF)
@@ -1201,7 +1275,7 @@ class Engine:
         is_open = bool(self.clock.get("is_open"))
         self._status(market_open=is_open, next_open=self.clock.get("next_open"),
                      next_close=self.clock.get("next_close"), checked_at=iso(now_utc()),
-                     scan_minutes=config.SCAN_MINUTES, ai_minutes=config.AI_REFRESH_MINUTES,
+                     scan_minutes=config.SCAN_MINUTES, arm_pct=config.ARM_PCT, ai_minutes=config.AI_REFRESH_MINUTES,
                      ai_enabled=bool(config.ANTHROPIC_API_KEY),
                      top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.TOP_PICK_MODEL,
                      web_search=config.TOP_PICK_WEB_SEARCH, reviews_max=config.TOP_PICK_MAX_PER_DAY,
@@ -1267,6 +1341,12 @@ class Engine:
                 self.manage_exits(is_open)
             except Exception as e:
                 self._error("exit manager", e)
+            try:
+                if self._minutes_since("last_armed_check") >= config.SCAN_MINUTES:
+                    self.meta["last_armed_check"] = iso(now_utc())
+                    self.manage_armed(is_open)
+            except Exception as e:
+                self._error("pullback orders", e)
             try:
                 self.rebalance_core(is_open)
             except Exception as e:

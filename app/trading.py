@@ -271,18 +271,20 @@ def ensure_cash(broker, cost):
     """Before a buy: if buying power is short, sell just enough of the core fund to cover it."""
     if not config.CORE_ENABLED:
         return 0.0
-    bp = float(broker.account().get("buying_power") or 0)
+    acct = broker.account()
+    bp = float(acct.get("buying_power") or 0)
     short = cost - bp
     if short <= 0:
         return 0.0
+    reserve = float(acct.get("equity") or 0) * config.CASH_RESERVE_PCT / 100
     if not broker.clock().get("is_open"):
         return 0.0
     have = core_value(broker)
     if have <= 0:
         return 0.0
-    amt = min(have, short + 1.0)
-    if amt < short:
+    if have < short:
         return 0.0                        # not enough in the fund either; preview will say so
+    amt = min(have, short + reserve + 1.0)   # also keep the cash reserve as real cash
     core_trade(broker, "sell", amt, f"cash for a buy costing ${cost:,.2f}")
     t0 = time.time()
     while time.time() - t0 < 10:
@@ -331,6 +333,60 @@ def _exit_orders(orders, symbol, include_held=False):
     return out
 
 
+# ------------------------------------------------------------------ armed pullback orders
+def _armed_path():
+    return os.path.join(config.DATA_DIR, "armed.json")
+
+
+def load_armed():
+    try:
+        with open(_armed_path()) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return []
+
+
+def _save_armed(items):
+    tmp = _armed_path() + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(items, fh)
+    os.replace(tmp, _armed_path())
+
+
+def arm(params, why=""):
+    """Hold a pullback order here instead of at Alpaca, so its cash can stay in the core fund."""
+    items = [a for a in load_armed() if a["symbol"] != params["symbol"]]
+    a = {"id": f"armed-{params['symbol']}", "symbol": params["symbol"], "qty": int(params["qty"]),
+         "limit": float(params["limit"]), "stop": float(params["stop"]),
+         "target": float(params["target"]) if params.get("target") else None,
+         "expires": params.get("expires"), "created": dt.datetime.now(dt.timezone.utc).isoformat()}
+    items.append(a)
+    _save_armed(items)
+    log_event("armed", a["symbol"], a, result=why)
+    return a
+
+
+def disarm(symbol, why=""):
+    items = load_armed()
+    left = [a for a in items if a["symbol"] != symbol]
+    if len(left) != len(items):
+        _save_armed(left)
+        log_event("disarmed", symbol, {}, result=why)
+        return True
+    return False
+
+
+def _armed_as_pending():
+    out = []
+    for a in load_armed():
+        out.append({"id": a["id"], "client_order_id": "armed", "symbol": a["symbol"], "side": "buy", "type": "limit",
+                    "qty": str(a["qty"]), "filled_qty": "0", "limit_price": str(a["limit"]), "status": "armed",
+                    "created_at": a.get("created"), "stop": {"price": a["stop"]},
+                    "target": {"price": a["target"]} if a.get("target") else None, "auto_cancel": False,
+                    "wait_until": a.get("expires"), "armed": True})
+    return out
+
+
 def portfolio(broker):
     acct = broker.account()
     positions = broker.positions()
@@ -369,7 +425,8 @@ def portfolio(broker):
             "account": {"equity": eq, "last_equity": last_eq, "day_pl": eq - last_eq,
                         "buying_power": float(acct.get("buying_power") or 0),
                         "cash": float(acct.get("cash") or 0), "status": acct.get("status")},
-            "positions": pos_out, "pending": pending, "other_orders": other, "log": read_log(15), "core": core}
+            "positions": pos_out, "pending": pending + _armed_as_pending(), "other_orders": other,
+            "log": read_log(15), "core": core}
 
 
 # ------------------------------------------------------------------ manage
@@ -384,6 +441,9 @@ def _wait_cleared(broker, symbol, timeout=10):
 
 
 def cancel(broker, order_id):
+    if str(order_id).startswith("armed-"):
+        disarm(order_id[len("armed-"):], "canceled")
+        return {"ok": True}
     o = broker.get_order(order_id)
     broker.cancel_order(order_id)
     log_event("cancel", o.get("symbol"), {"id": order_id, "type": o.get("type"), "side": o.get("side")},
@@ -500,6 +560,12 @@ def cancel_stale_day_entries(broker, close_cutoff):
 def cancel_expired_wait_orders(broker, today):
     """Cancel unfilled pullback orders whose last valid day was before `today`."""
     done = []
+    for a in load_armed():
+        if a.get("expires") and dt.date.fromisoformat(a["expires"][:10]) < today:
+            disarm(a["symbol"], "pullback order expired unfilled")
+            log_event("wait_expired", a["symbol"], {"limit": a["limit"], "until": a["expires"]},
+                      result="armed pullback order expired unfilled")
+            done.append(a["symbol"])
     for o in broker.open_orders():
         we = wait_expiry(o.get("client_order_id") or "")
         if o["side"] != "buy" or not we or we >= today or float(o.get("filled_qty") or 0) > 0:
@@ -518,6 +584,9 @@ def cancel_waiting_buys(broker, why):
     """Cancel every unfilled buy order Stock Scout placed (pullback, good-till-canceled or day). Used
     when the market turns to a downtrend: the backtest showed entries in a downtrend lose money."""
     done = []
+    for a in load_armed():
+        disarm(a["symbol"], why)
+        done.append(a["symbol"])
     for o in broker.open_orders():
         cid = o.get("client_order_id") or ""
         if o["side"] != "buy" or not cid.startswith("ss-") or cid.startswith("ss-core-") \

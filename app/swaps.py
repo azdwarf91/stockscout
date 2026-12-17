@@ -42,6 +42,8 @@ of the real decisions, so "paper account" is never a reason to swap or not to sw
 regime alone is not a reason either; judge each holding against its alternatives.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
+- Write for the investor: never use internal field names (such as rr_now); say "reward:risk from \
+today" and similar plain words.
 - Routine insider selling (steady executive sales in a fast-growing stock after a big run) is weak \
 evidence and is common to most momentum stocks, so it rarely separates a holding from an alternative. \
 Unusual selling (several top executives at once, a sudden change of pattern) or insider buying matter.
