@@ -47,7 +47,9 @@ def pytest_approx(x):
     return pytest.approx(x, rel=0.02)
 
 
-def test_review_uses_same_data_and_guards():
+def test_review_uses_same_data_and_guards(monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "SWAP_MIN_DAYS_HELD", 0)
     e, held, picks = setup()
     seen = {}
 
@@ -74,3 +76,48 @@ def test_review_uses_same_data_and_guards():
     e._publish(swaps=res)
     sets = compare.build(e, trading.portfolio(e.alpaca)["positions"])
     assert sets[0]["ai"]["verdict"] == "swap"
+
+
+def test_swap_candidates_must_be_affordable():
+    from app import swaps, config
+    config.CASH_RESERVE_PCT, config.MAX_TOTAL_RISK_PCT, config.RISK_PER_TRADE_PCT = 10, 6, 2
+    snap = {"equity": 506.0, "cash": 177.0, "pending_cost": 118.0, "open_risk": 22.4}
+    pos = {"symbol": "PGNY", "qty": 4, "avg": 36.57, "price": 37.39, "stop": {"price": 34.23}}
+    cash, risk = swaps._swap_budget(pos, snap)
+    assert 150 < cash < 160                     # 4 x 37.39 + ~8 free cash
+    assert not swaps._affordable({"price": 1014.1, "stop": 954.8}, cash, risk)     # REGN: one share too big
+    assert swaps._affordable({"price": 46.03, "stop": 43.30}, cash, risk)          # EXLS fits
+    assert not swaps._affordable({"price": 120.0, "stop": 100.0}, cash, risk)      # fits cash, too much risk
+
+
+def test_swap_target_must_pass_buy_rules():
+    from app import swaps, config
+    config.MIN_REWARD_RISK, config.MIN_STOP_ATR = 1.8, 1.5
+    # EXLS-like at 46.78: 1.6:1 at today's price -> limit a little lower where it reaches 1.8:1
+    c = {"symbol": "EXLS", "price": 46.78, "stop": 43.91, "target": 51.33, "atr_pct": 0.02}
+    assert swaps._apply_buy_rules(c)
+    assert 46.3 < c["buy_limit"] < 46.78 and c["rr_at_buy"] >= 1.79
+    # far from passing (needs a >3% dip) -> not eligible
+    c = {"symbol": "X", "price": 100, "stop": 95, "target": 100.5, "atr_pct": 0.02}
+    assert not swaps._apply_buy_rules(c)
+    # passes at today's price
+    c = {"symbol": "Y", "price": 100, "stop": 95, "target": 112, "atr_pct": 0.02}
+    assert swaps._apply_buy_rules(c) and c["buy_limit"] == 100
+
+
+def test_just_sold_positions_are_left_out(tmp_path, monkeypatch):
+    import datetime as dt
+    import json
+    from app import config, swaps
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    now = dt.datetime.now(dt.timezone.utc)
+    old = now - dt.timedelta(hours=3)
+    with open(tmp_path / "trades.jsonl", "w") as fh:
+        for rec in [
+            {"at": now.isoformat(), "action": "ai_exit", "symbol": "PCOR", "details": {"price": 75.67}},
+            {"at": now.isoformat(), "action": "ai_exit", "symbol": "EXLS", "details": {"stop": [1, 2]}},
+            {"at": old.isoformat(), "action": "sell_now", "symbol": "OLD", "details": {}},
+            {"at": now.isoformat(), "action": "sell_now", "symbol": "ERR", "details": {}, "error": "x"},
+        ]:
+            fh.write(json.dumps(rec) + "\n")
+    assert swaps._just_sold() == {"PCOR"}

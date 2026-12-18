@@ -1,0 +1,71 @@
+import datetime as dt
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from app import config, costs, exits  # noqa: E402
+from tests.test_engine import make_engine  # noqa: E402
+
+
+def test_costs_by_job_and_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "AI_BUDGET_MONTH", 1.0)
+    day = dt.date(2026, 12, 21)
+    use = {"input_tokens": 100000, "output_tokens": 10000}           # opus: 0.40 + 0.20
+    with costs.job("plan_review"):
+        costs.add("claude-opus-5-5", use, today=day)
+    with costs.job("top10"):
+        costs.add("claude-sonnet-5-5", {"input_tokens": 20000, "output_tokens": 3000}, today=day)
+    s = costs.summary(today=day)
+    assert s["jobs"]["Morning Buy plan review"] == 0.6 and s["jobs"]["Top 10 write-ups"] == 0.07
+    assert not costs.over_budget(day)
+    with costs.job("plan_review"):
+        costs.add("claude-opus-5-5", use, today=day)
+    assert costs.over_budget(day)
+
+
+def _engine(monkeypatch, tmp_path, over=False):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(costs, "over_budget", lambda today=None: over)
+    e = make_engine()
+    e.meta["last_full_review"] = {"at": dt.datetime.now(dt.timezone.utc).isoformat(), "regime": "caution",
+                                  "extras": ["PLMR"]}
+    return e
+
+
+def test_review_only_when_something_can_be_decided(monkeypatch, tmp_path):
+    e = _engine(monkeypatch, tmp_path)
+    far = (dt.date.today() + dt.timedelta(days=6)).isoformat()
+    soon = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    w = [{"symbol": "SLDE", "until": far}]
+    assert e.review_reason([], w, [{"symbol": "PLMR"}], "caution") is None          # same as yesterday: skip
+    assert "fit" in e.review_reason([{"symbol": "BBIO"}], w, [], "caution")
+    assert "expires" in e.review_reason([], [{"symbol": "AXGN", "until": soon}], [], "caution")
+    assert "replace" in e.review_reason([], w, [{"symbol": "FIGS"}], "caution")      # new idea
+    assert "changed" in e.review_reason([], w, [], "uptrend")
+    e.meta["last_full_review"]["at"] = "2026-01-01T15:30:00+00:00"
+    assert "reviewed" in e.review_reason([], w, [], "caution")                        # 3+ days: look again
+
+
+def test_over_budget_review_only_for_real_decisions(monkeypatch, tmp_path):
+    e = _engine(monkeypatch, tmp_path, over=True)
+    far = (dt.date.today() + dt.timedelta(days=6)).isoformat()
+    assert e.review_reason([], [{"symbol": "SLDE", "until": far}], [{"symbol": "FIGS"}], "uptrend") is None
+    assert e.review_reason([{"symbol": "BBIO"}], [], [], "caution")
+
+
+def test_position_review_triggers():
+    today = dt.date(2026, 12, 21)
+    p = {"symbol": "EXPO", "price": 94.0, "avg": 91.8, "stop": {"price": 90.8}}
+    f = {"atr": 2.0}
+    rec = {"R": 3.4, "last_review": {"date": "2026-12-18", "action": "hold", "price": 93.5}, "watch": {"below": 92.0}}
+    assert exits.review_trigger(p, rec, f, None, today=today) is None                 # quiet: no AI call
+    assert "first" in exits.review_trigger(p, {"R": 3.4}, f, None, today=today)
+    assert "moved" in exits.review_trigger(dict(p, price=96.0), rec, f, None, today=today)
+    assert "stop" in exits.review_trigger(dict(p, price=92.5), dict(rec, watch={}), f, None, today=today)
+    assert "watch" in exits.review_trigger(dict(p, price=92.9), rec, f, None, today=today)
+    assert "earnings" in exits.review_trigger(p, rec, f, "2026-12-24", today=today)
+    old = dict(rec, last_review=dict(rec["last_review"], date="2026-12-15"))
+    assert "not reviewed" in exits.review_trigger(p, old, f, None, today=today)
+    assert exits.review_trigger(p, old, f, None, today=today, lean=True) is None     # over budget: urgent only
+    assert exits.review_trigger(dict(p, price=99.5), rec, f, None, today=today, lean=True)   # 3 ATR move still counts
