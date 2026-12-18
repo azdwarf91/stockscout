@@ -611,6 +611,9 @@ class Engine:
                             f"limit order at {alerts.money(w['limit'])}. Why: {d['reason']}", tags=["x"], email=True)
             except Exception as e:
                 self._error("canceling a pullback order", e)
+        for w in waiting:
+            if w.get("armed") and w.get("note"):
+                trading.update_armed(w["symbol"], cleared=at)   # kept by Claude: free to be sent now
         # a stock that only fits if a waiting order is canceled can only be BUY NOW if one actually was
         canceled = {d["symbol"] for d in res.get("waiting_decisions") or [] if d["action"] == "cancel"}
         extra_syms = {e["symbol"] for e in extras}
@@ -765,6 +768,10 @@ class Engine:
             return
         sc = self.meta.get("session_close")
         if sc and now_utc() > parse_ts(sc) and self.meta.get("cleanup_done") != sc:
+            try:
+                self.check_missed_pullbacks(parse_ts(sc).astimezone(ET).date().isoformat())
+            except Exception as e:
+                log.info("missed pullback check: %s", e)
             canceled = trading.cancel_stale_day_entries(self.alpaca, parse_ts(sc))
             expired = trading.cancel_expired_wait_orders(self.alpaca, parse_ts(sc).astimezone(ET).date() + dt.timedelta(days=1))
             canceled += [f"{s} (pullback order expired)" for s in expired]
@@ -868,6 +875,25 @@ class Engine:
             sym = a["symbol"]
             if not self._near_limit(sym, a["limit"]):
                 continue
+            price = self.price_now(sym)
+            if price <= a["stop"]:
+                trading.disarm(sym, f"price {price:.2f} fell to or below the stop")
+                alerts.send(f"Pullback order canceled: {sym}",
+                            f"{sym} fell to {alerts.money(price)}, at or below the planned stop "
+                            f"{alerts.money(a['stop'])}, so the trade no longer makes sense. The order was "
+                            f"canceled and never sent; nothing was bought.", tags=["x"])
+                continue
+            if price < a["limit"] * (1 - config.HOLD_PCT / 100) and not a.get("cleared"):
+                if not a.get("held"):
+                    trading.update_armed(sym, held=iso(now_utc()))
+                    trading.log_event("armed_held", sym, {"limit": a["limit"], "price": price},
+                                      result="fell well below the limit; held for the morning review")
+                    alerts.send(f"Pullback order held: {sym}",
+                                f"{sym} dropped to {alerts.money(price)}, well below the {alerts.money(a['limit'])} "
+                                f"limit. A fast drop can mean bad news, so the order was not sent. Claude "
+                                f"looks at it in the next morning review and either sends it or cancels it.",
+                                priority="low", tags=["hourglass"])
+                continue
             params = {"symbol": sym, "qty": a["qty"], "limit": a["limit"], "stop": a["stop"],
                       "target": a.get("target"), "entry": "wait", "expires": a.get("expires")}
             ctx = self.trade_context(sym)
@@ -882,6 +908,7 @@ class Engine:
                 continue
             trading.disarm(sym, "sent to Alpaca")
             sent.append(sym)
+            self.meta.setdefault("armed_sent", []).append({"date": iso(now_utc())[:10], "symbol": sym})
             alerts.send(f"Pullback order sent: {sym}",
                         f"{sym} is near {alerts.money(a['limit'])}, so the order is now live at Alpaca "
                         f"({a['qty']} share(s), stop {alerts.money(a['stop'])}).", priority="low", tags=["hourglass"])
@@ -905,6 +932,27 @@ class Engine:
         if sent or rearmed:
             log.info("armed orders: sent %s, re-armed %s", sent, rearmed)
         return {"sent": sent, "rearmed": rearmed}
+
+    def check_missed_pullbacks(self, day):
+        """After the close: an armed order whose stock traded at or below its limit today but was never
+        sent is a pullback the old resting order would have caught. Counted so we can see what arming costs."""
+        armed = trading.load_armed()
+        if not armed:
+            return []
+        snaps = self.alpaca.snapshots([a["symbol"] for a in armed]) or {}
+        missed = []
+        for a in armed:
+            bar = (snaps.get(a["symbol"]) or {}).get("dailyBar") or {}
+            low = bar.get("l")
+            if low is not None and float(low) <= a["limit"]:
+                rec = {"date": day, "symbol": a["symbol"], "limit": a["limit"], "low": float(low),
+                       "close": bar.get("c"), "held": bool(a.get("held"))}
+                self.meta.setdefault("armed_missed", []).append(rec)
+                trading.log_event("armed_missed", a["symbol"], rec,
+                                  result="traded at or below the limit but the order was not sent")
+                missed.append(a["symbol"])
+        self._save_json("meta.json", self.meta)
+        return missed
 
     def rebalance_core(self, is_open):
         """About once an hour while the market is open: put idle cash (beyond the cash reserve and what
@@ -1039,8 +1087,18 @@ class Engine:
             before = {h["symbol"]: (h["verdict"], h.get("swap_to"))
                       for h in ((self.state.get("swaps") or {}).get("holdings") or [])}
             res = swaps.review(self, **kwargs)
+            try:
+                done = self.auto_swap(res)
+            except Exception as e:
+                done = []
+                self._error("automatic swap", e)
+            for h in res.get("holdings") or []:
+                if h["symbol"] in done:
+                    h["auto"] = done[h["symbol"]]
             self._publish(swaps=res)
             for h in res.get("holdings") or []:
+                if h["symbol"] in done:
+                    continue
                 if h["verdict"] == "swap" and before.get(h["symbol"]) != ("swap", h["swap_to"]):
                     alerts.send(f"Swap idea: {h['symbol']} -> {h['swap_to']}", h["reason"], tags=["arrows_counterclockwise"])
             log.info("swap review: %s", res.get("summary"))
@@ -1048,6 +1106,112 @@ class Engine:
             self._error("swap review", e)
         finally:
             self._status(swaps_running=False)
+
+    def auto_swap(self, res):
+        """Carry out Claude's swap verdicts: sell the holding, then buy the replacement sized by the same
+        rules as the Buy plan (risk per trade, total risk, one-stock limit, one per industry, reward:risk).
+        Everything is checked BEFORE selling; if the buy would be blocked, nothing is sold.
+        Returns {held_symbol: what happened}."""
+        from . import sizing, toppick
+        out = {}
+        if not (config.AUTO_SWAP and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return out
+        if config.TRADING_MODE != "paper" and not config.AUTO_BUY_LIVE:
+            return out
+        if not (self.clock or {}).get("is_open"):
+            return out
+        regime = (self.state.get("regime") or {}).get("level")
+        if regime == "downtrend" and config.PAUSE_BUYS_IN_DOWNTREND:
+            return out
+        today = now_utc().astimezone(ET).date()
+        done_today = (self.meta.get("auto_swaps") or {}).get(today.isoformat(), [])
+        for h in res.get("holdings") or []:
+            if h.get("verdict") != "swap" or not h.get("swap_to"):
+                continue
+            sym, to, plan = h["symbol"], h["swap_to"], h.get("swap_plan") or {}
+            if len(done_today) >= config.AUTO_SWAP_MAX_PER_DAY:
+                out[sym] = f"not done: daily limit of {config.AUTO_SWAP_MAX_PER_DAY} automatic swap(s) reached"
+                continue
+            why = self._swap_blocker(h, plan)
+            pf = trading.portfolio(self.alpaca)
+            held = next((p for p in pf["positions"] if p["symbol"] == sym), None)
+            if not why and not held:
+                why = f"{sym} is no longer held"
+            params = None
+            if not why:
+                # size the replacement as if the holding were already sold
+                rest = [p for p in pf["positions"] if p["symbol"] != sym]
+                acct = dict(pf["account"], cash=float(pf["account"]["cash"]) + float(held.get("value") or 0))
+                snap = sizing.account_snapshot(dict(pf, positions=rest, account=acct))
+                sectors = {p["symbol"]: (self.profiles.get(p["symbol"]) or {}).get("sector") for p in rest}
+                sug = sizing.suggest(snap, {"symbol": to, "entry": plan["limit"], "stop": plan["stop"],
+                                            "conviction": h.get("confidence"), "reviewed": True,
+                                            "sector": (self.profiles.get(to) or {}).get("sector")},
+                                     regime=regime, sectors=sectors, today=today)
+                if not sug.get("shares"):
+                    why = f"{to} doesn't fit the account's rules ({sug.get('why_zero') or 'size is zero'})"
+                else:
+                    pull = bool(plan.get("is_pullback"))
+                    params = {"symbol": to, "qty": int(sug["shares"]), "limit": plan["limit"], "stop": plan["stop"],
+                              "target": plan["target"], "entry": "wait" if pull else "day"}
+                    if pull:
+                        params["expires"] = toppick._business_days_ahead(today, 5).isoformat()
+                    ctx = self.trade_context(to)
+                    pv = trading.preview(self.alpaca, params, ctx)
+                    bad = [e for e in pv["errors"] if "buying power" not in e] + \
+                          [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
+                    if bad:
+                        why = f"buying {to} would break a rule: {bad[0]}"
+            if why:
+                out[sym] = "not done: " + why
+                trading.log_event("auto_swap_skipped", sym, {"to": to}, result=why)
+                alerts.send(f"Swap idea not carried out: {sym} -> {to}",
+                            f"Claude suggested it ({h.get('reason', '')}), but it was skipped: {why}. "
+                            f"{sym} is still held.", priority="low", tags=["arrows_counterclockwise"])
+                continue
+            # 1) sell the holding
+            trading.sell_now(self.alpaca, sym)
+            trading.log_event("swap_sell", sym, {"to": to}, result=f"automatic swap into {to}")
+            sold = False
+            for _ in range(20):
+                if not any(p["symbol"] == sym for p in self.alpaca.positions()):
+                    sold = True
+                    break
+                time.sleep(1)
+            done_today.append(sym)
+            self.meta.setdefault("auto_swaps", {})[today.isoformat()] = done_today
+            self._save_json("meta.json", self.meta)
+            if not sold:
+                out[sym] = f"sold {sym} (fill pending); {to} not bought yet: the next morning review can pick it up"
+                alerts.send(f"Swap half done: {sym}", f"The sell order for {sym} didn't fill within 20 seconds, "
+                            f"so {to} was not bought. The cash will be invested by the next review.",
+                            tags=["warning"])
+                continue
+            # 2) buy the replacement (pullback entries are armed like any other)
+            ctx = self.trade_context(to)
+            if params["entry"] == "wait" and config.ARM_ORDERS and not self._near_limit(to, params["limit"]):
+                trading.arm(params, f"swap from {sym}")
+                how = f"pullback order for {to} at {alerts.money(params['limit'])} (armed, good through {params['expires']})"
+            else:
+                trading.place(self.alpaca, params, ctx)
+                how = f"buy order for {params['qty']} {to} at {alerts.money(params['limit'])}"
+            exits.remember_plan(to, ctx)
+            trading.log_event("auto_swap", sym, {"to": to, **params}, result=how)
+            out[sym] = f"done: sold {sym}, placed {how}"
+            alerts.send(f"Swapped: {sym} -> {to}",
+                        f"Sold {sym} and placed a {how}, stop {alerts.money(params['stop'])}, target "
+                        f"{alerts.money(params['target'])}. Why: {h.get('reason', '')}", tags=["arrows_counterclockwise"])
+        return out
+
+    def _swap_blocker(self, h, plan):
+        if not h.get("candidate_reviewed"):
+            return f"{h['swap_to']} hasn't been news-reviewed by Claude yet"
+        if not (plan.get("limit") and plan.get("stop") and plan.get("target")) or plan["stop"] >= plan["limit"]:
+            return f"{h['swap_to']} has no complete buy plan (price, stop and target)"
+        rr = (plan["target"] - plan["limit"]) / (plan["limit"] - plan["stop"])
+        if rr < config.MIN_REWARD_RISK:
+            return f"{h['swap_to']}'s reward:risk at the buy price is {rr:.1f}:1, under the {config.MIN_REWARD_RISK:g}:1 rule"
+        return None
 
     def watch_fills(self):
         fills, new, meta = scorecard.sync_fills(self.alpaca)
@@ -1275,7 +1439,9 @@ class Engine:
         is_open = bool(self.clock.get("is_open"))
         self._status(market_open=is_open, next_open=self.clock.get("next_open"),
                      next_close=self.clock.get("next_close"), checked_at=iso(now_utc()),
-                     scan_minutes=config.SCAN_MINUTES, arm_pct=config.ARM_PCT, ai_minutes=config.AI_REFRESH_MINUTES,
+                     scan_minutes=config.SCAN_MINUTES, arm_pct=config.ARM_PCT,
+                     armed_missed=(self.meta.get("armed_missed") or [])[-20:],
+                     armed_sent=len(self.meta.get("armed_sent") or []), ai_minutes=config.AI_REFRESH_MINUTES,
                      ai_enabled=bool(config.ANTHROPIC_API_KEY),
                      top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.TOP_PICK_MODEL,
                      web_search=config.TOP_PICK_WEB_SEARCH, reviews_max=config.TOP_PICK_MAX_PER_DAY,

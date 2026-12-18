@@ -376,6 +376,14 @@ def disarm(symbol, why=""):
     return False
 
 
+def update_armed(symbol, **fields):
+    items = load_armed()
+    for a in items:
+        if a["symbol"] == symbol:
+            a.update(fields)
+    _save_armed(items)
+
+
 def _armed_as_pending():
     out = []
     for a in load_armed():
@@ -383,7 +391,8 @@ def _armed_as_pending():
                     "qty": str(a["qty"]), "filled_qty": "0", "limit_price": str(a["limit"]), "status": "armed",
                     "created_at": a.get("created"), "stop": {"price": a["stop"]},
                     "target": {"price": a["target"]} if a.get("target") else None, "auto_cancel": False,
-                    "wait_until": a.get("expires"), "armed": True})
+                    "wait_until": a.get("expires"), "armed": True,
+                    "held": bool(a.get("held") and not a.get("cleared"))})
     return out
 
 
@@ -615,4 +624,12 @@ def waiting_orders(broker):
                     "stop": (ex["stop"] or {}).get("price"), "target": (ex["target"] or {}).get("price"),
                     "until": we.isoformat(), "placed": o.get("created_at"),
                     "filled_qty": o.get("filled_qty")})
+    for a in load_armed():
+        w = {"id": a["id"], "symbol": a["symbol"], "qty": str(a["qty"]), "limit": a["limit"], "stop": a["stop"],
+             "target": a.get("target"), "until": a.get("expires"), "placed": a.get("created"), "filled_qty": "0",
+             "armed": True}
+        if a.get("held") and not a.get("cleared"):
+            w["note"] = ("the price fell well below this limit since the last review; it was held, not sent. "
+                         "Keep it only if the story is intact (it is sent right after this review if kept).")
+        out.append(w)
     return out

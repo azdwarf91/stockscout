@@ -84,9 +84,16 @@ BENCHMARKS = [b.strip().upper() for b in _s("BENCHMARKS", "MTUM,IWM").split(",")
 ARM_ORDERS = _s("ARM_ORDERS", "true").lower() in ("1", "true", "yes")
 ARM_PCT = float(os.environ.get("ARM_PCT") or 2.0)
 DISARM_PCT = float(os.environ.get("DISARM_PCT") or 4.0)
+# an armed order whose price has fallen more than HOLD_PCT below its limit is not sent blindly: it waits
+# for the next morning review (bad news?). At or below its stop it is canceled.
+HOLD_PCT = float(os.environ.get("HOLD_PCT") or 3.0)
 AUTO_BUY = _s("AUTO_BUY", "true").lower() in ("1", "true", "yes")
 AUTO_BUY_LIVE = _s("AUTO_BUY_LIVE", "false").lower() in ("1", "true", "yes")
 AUTO_BUY_MAX_PER_DAY = int(os.environ.get("AUTO_BUY_MAX_PER_DAY") or 3)
+# Swaps Claude recommends in the daily holdings comparison are carried out automatically (sell the
+# holding, then buy the replacement the same way the Buy plan would). Paper only unless AUTO_BUY_LIVE.
+AUTO_SWAP = _s("AUTO_SWAP", "true").lower() in ("1", "true", "yes")
+AUTO_SWAP_MAX_PER_DAY = int(os.environ.get("AUTO_SWAP_MAX_PER_DAY") or 1)
 BIG_ORDER_WARN_PCT = _f("BIG_ORDER_WARN_PCT", 25)   # warn (not block) above this % of buying power
 
 # --- Exit manager ---

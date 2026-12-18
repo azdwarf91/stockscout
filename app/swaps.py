@@ -42,6 +42,8 @@ of the real decisions, so "paper account" is never a reason to swap or not to sw
 regime alone is not a reason either; judge each holding against its alternatives.
 - Holdings come with deeper research (earnings surprises, insider buys/sells, recent SEC filings, \
 sector-ETF strength, analyst ratings, recent headlines). Use it.
+- Your swap verdicts are carried out automatically (the holding is sold and the replacement bought), so \
+say "swap" only when you would act on it with real money.
 - Write for the investor: never use internal field names (such as rr_now); say "reward:risk from \
 today" and similar plain words.
 - Routine insider selling (steady executive sales in a fast-growing stock after a big run) is weak \
