@@ -572,3 +572,98 @@ def test_armed_orders_show_as_pending_and_cancel(monkeypatch, tmp_path):
     class B:
         def open_orders(self): return []
     assert trading.cancel_expired_wait_orders(B(), __import__("datetime").date(2026, 12, 2)) == ["OLD"]
+
+
+def _armed_engine(monkeypatch, tmp_path):
+    import app.engine as eng
+    from app import config
+    e = make_engine()
+    for k, v in {"TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "ARM_ORDERS": True, "ARM_PCT": 2.0,
+                 "DISARM_PCT": 4.0, "HOLD_PCT": 3.0, "DATA_DIR": str(tmp_path)}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": []})
+    monkeypatch.setattr(eng.trading, "preview", lambda b, p, c: {"ok": True, "errors": [], "warnings": [], "numbers": {}})
+    placed, sent_alerts = [], []
+    monkeypatch.setattr(eng.trading, "place", lambda b, p, c: placed.append(p) or {"order": {"id": "x"}})
+    monkeypatch.setattr(eng.alerts, "send", lambda title, *a, **k: sent_alerts.append(title))
+    return e, placed, sent_alerts
+
+
+def test_armed_order_canceled_when_price_is_below_stop(monkeypatch, tmp_path):
+    from app import trading
+    e, placed, al = _armed_engine(monkeypatch, tmp_path)
+    trading.arm({"symbol": "SLDE", "qty": 2, "limit": 25.1, "stop": 23.6, "target": 28.5, "expires": "2026-12-24"})
+    monkeypatch.setattr(e, "price_now", lambda s: 22.0)
+    e.manage_armed(True)
+    assert placed == [] and trading.load_armed() == [] and al == ["Pullback order canceled: SLDE"]
+
+
+def test_deep_drop_is_held_until_the_review_keeps_it(monkeypatch, tmp_path):
+    from app import trading
+    e, placed, al = _armed_engine(monkeypatch, tmp_path)
+    trading.arm({"symbol": "VCEL", "qty": 2, "limit": 60, "stop": 56.5, "target": 69, "expires": "2026-12-21"})
+    monkeypatch.setattr(e, "price_now", lambda s: 57.5)          # 4.2% under the limit, above the stop
+    e.manage_armed(True)
+    e.manage_armed(True)
+    assert placed == [] and al == ["Pullback order held: VCEL"]   # one alert, not sent
+    w = [x for x in trading.waiting_orders(type("B", (), {"open_orders": lambda self: []})()) if x["symbol"] == "VCEL"][0]
+    assert w["armed"] and "held" in w["note"]
+    trading.update_armed("VCEL", cleared="2026-12-19T15:31:00+00:00")   # the morning review kept it
+    e.manage_armed(True)
+    assert placed and placed[0]["symbol"] == "VCEL" and trading.load_armed() == []
+
+
+def test_missed_pullbacks_are_counted(monkeypatch, tmp_path):
+    from app import trading
+    e, placed, al = _armed_engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(e, "_save_json", lambda *a: None)
+    trading.arm({"symbol": "AXGN", "qty": 1, "limit": 61, "stop": 57.58, "target": 70.74, "expires": "2026-12-21"})
+    trading.arm({"symbol": "UPBD", "qty": 1, "limit": 29.6, "stop": 27.4, "target": 34.5, "expires": "2026-12-23"})
+    class B:
+        def snapshots(self, syms): return {"AXGN": {"dailyBar": {"l": 60.8, "c": 63}}, "UPBD": {"dailyBar": {"l": 31.0, "c": 31.7}}}
+    e.alpaca = B()
+    assert e.check_missed_pullbacks("2026-12-18") == ["AXGN"]
+    assert e.meta["armed_missed"][0]["symbol"] == "AXGN" and e.meta["armed_missed"][0]["low"] == 60.8
+
+
+def _swap_setup(monkeypatch, tmp_path, rr_target=75.0, reviewed=True):
+    import app.engine as eng
+    from app import config
+    e = make_engine()
+    for k, v in {"TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "TRADING_MODE": "paper", "AUTO_SWAP": True,
+                 "AUTO_SWAP_MAX_PER_DAY": 1, "ARM_ORDERS": True, "ARM_PCT": 2.0, "DATA_DIR": str(tmp_path)}.items():
+        monkeypatch.setattr(config, k, v)
+    e.clock = {"is_open": True}
+    e.state["regime"] = {"level": "caution"}
+    monkeypatch.setattr(e, "_save_json", lambda *a: None)
+    pf = {"account": {"equity": 485, "cash": 100, "buying_power": 100}, "core": None, "pending": [],
+          "positions": [{"symbol": "EXPO", "qty": "1", "value": 94.0, "avg": 91.8, "stop": {"price": 88.4}}]}
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: pf)
+    monkeypatch.setattr(eng.sizing, "suggest", lambda snap, cand, **k: {"shares": 1})
+    monkeypatch.setattr(eng.trading, "preview", lambda b, p, c: {"ok": True, "errors": [], "warnings": [], "numbers": {}})
+    calls = []
+    monkeypatch.setattr(eng.trading, "sell_now", lambda b, s: calls.append(("sell", s)))
+    monkeypatch.setattr(eng.trading, "place", lambda b, p, c: calls.append(("buy", p["symbol"], p["entry"])))
+    monkeypatch.setattr(eng.exits, "remember_plan", lambda s, c: None)
+    monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
+    class B:
+        def positions(self): return []
+    e.alpaca = B()
+    monkeypatch.setattr(e, "price_now", lambda s: 66.0)
+    h = {"symbol": "EXPO", "verdict": "swap", "swap_to": "AXGN", "confidence": 4, "reason": "better setup",
+         "candidate_reviewed": reviewed, "swap_plan": {"limit": 66.0, "stop": 62.0, "target": rr_target, "is_pullback": False}}
+    return e, calls, {"holdings": [h]}
+
+
+def test_auto_swap_sells_then_buys(monkeypatch, tmp_path):
+    e, calls, res = _swap_setup(monkeypatch, tmp_path)
+    out = e.auto_swap(res)
+    assert calls == [("sell", "EXPO"), ("buy", "AXGN", "day")] and out["EXPO"].startswith("done")
+    assert e.auto_swap(res)["EXPO"].startswith("not done: daily limit")    # one a day
+
+
+def test_auto_swap_sells_nothing_when_the_buy_breaks_a_rule(monkeypatch, tmp_path):
+    e, calls, res = _swap_setup(monkeypatch, tmp_path, rr_target=68.0)       # 0.5:1
+    assert e.auto_swap(res)["EXPO"].startswith("not done") and calls == []
+    e, calls, res = _swap_setup(monkeypatch, tmp_path, reviewed=False)
+    assert e.auto_swap(res)["EXPO"].startswith("not done") and calls == []
