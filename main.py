@@ -127,6 +127,8 @@ def _portfolio(_):
         pf["sizes"] = {"error": str(e)}
     sw = engine.get_state().get("swaps") or {}
     pf["swaps"] = {k: sw.get(k) for k in ("at", "summary", "model")}
+    pf["swaps"]["plans"] = {h["symbol"]: h.get("swap_plan") for h in sw.get("holdings") or []
+                            if h.get("verdict") == "swap" and h.get("swap_plan")}
     try:
         pf["compare"] = compare.build(engine, pf["positions"])
     except Exception as e:
@@ -155,6 +157,7 @@ async def t_auto(request):
 async def t_swapcheck(request):
     def go(_):
         engine.force_swaps = True
+        engine.force_swaps_manual = True
         engine._status(swaps_queued=True)
         return {"ok": True}
     return await _trade_call(request, go)
@@ -184,6 +187,10 @@ async def t_swap(request):
 
 async def t_review(request):
     def go(_):
+        if not (engine.clock or {}).get("is_open"):
+            return {"ok": False, "error": "The market is closed. After-hours prices come from a few thin trades and "
+                    "can be well off the real closing price, and any change would wait for the open anyway. "
+                    "The next review runs automatically at midday on the next market day."}
         engine.force_review = True
         engine._status(review_queued=True)
         return {"ok": True, "msg": "Position review queued; it takes about a minute."}

@@ -171,7 +171,7 @@ def run(picks, deep, spy_out, market_note, runner=None, regime=None):
                   "max_uses": config.WEB_SEARCH_MAX_USES}]
     text, usage, meta = runner(SYSTEM, user, max_tokens=8000, model=config.TOP_PICK_MODEL,
                                tools=tools, return_meta=True)
-    data = _extract_json(text)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     by_sym = {p["symbol"]: p for p in picks}
     decision = "buy" if str(data.get("decision", "")).lower() == "buy" else "none"
     sym = str(data.get("symbol") or "").upper()
@@ -226,7 +226,36 @@ be pickier; in "downtrend" only exceptional setups get buy_now. Use only the dat
 your searches return; never invent facts. Plain English, specific numbers.
 
 You may adjust a stock's plan (stop < entry_low <= entry_high < target, near the current price); \
-leave the numbers null to keep the given plan.
+leave the numbers null to keep the given plan. Hard rules, enforced by the system after your answer:
+- The investor buys at entry_high. buy_now needs reward:risk of at least {min_rr}:1 measured from \
+entry_high ((target - entry_high) / (entry_high - stop)). If it is lower, say "wait" with a wait_limit \
+where the math works. Set targets at realistic levels (prior highs, resistance, a sensible measured \
+move), never just high enough to pass the rule.
+- The stop must be at least {min_atr}x the stock's average daily range (atr) below entry_high; tighter \
+stops get hit by ordinary noise. The system widens any stop that is closer.
+
+"your_holdings" lists what the investor already owns (sector, industry, recent run-up). Judge each \
+candidate as an addition to that portfolio: if it repeats the same bet (same sector or theme, another \
+momentum stock after a big run), say so and demand a clearly better setup before buy_now.
+
+For "wait" stocks where the issue is PRICE (extended, want a pullback), give wait_limit: the price \
+you would happily buy at (below the current price, above the stop, usually near the 20-day average \
+or the bottom of the buy zone) and wait_days (1-5 trading days the idea stays valid). The investor \
+can leave a limit order there. If the wait is about an event or confirmation rather than price, \
+leave wait_limit null.
+
+Candidates with "only_if_cancel" are affordable only if the listed waiting order(s) are canceled: the \
+cash those orders hold is what would pay for them. Weigh them against keeping the order: a stock that \
+passes the rules and can be bought NOW is usually better than an order that may never fill. If one is \
+clearly better, say buy_now for it AND cancel that waiting order (reason: "replaced by <TICKER>"). \
+Otherwise keep the order and say wait or skip for the candidate.
+
+"waiting_orders" lists pullback limit orders the investor already placed from earlier reviews. For \
+each, decide "keep" or "cancel" (cancel if the story has changed: bad news, earnings now too close, \
+trend broken, or the setup is no longer attractive). Also cancel an order that is unlikely to fill: \
+if the price is more than about 2 daily ranges (ATR) above its limit with 2 market days or less \
+left, it rarely fills, and its risk budget is better freed for a higher-ranked stock (especially \
+one listed with "only_if_cancel").
 
 End your reply with ONLY this JSON object (no text after it):
 {"summary": "1-2 sentences on the plan overall and the market",
@@ -235,12 +264,83 @@ End your reply with ONLY this JSON object (no text after it):
    "bull_case": ["..."], "bear_case": ["..."],
    "invalidation": "what would prove it wrong",
    "wait_for": "only for wait: the condition or price",
+   "wait_limit": null, "wait_days": null,
    "entry_low": null, "entry_high": null, "stop": null, "target": null,
    "horizon": "e.g. 3-8 weeks", "conviction": 1-5,
-   "web_findings": "1-2 sentences on what the searches showed (or empty)"}]}"""
+   "web_findings": "1-2 sentences on what the searches showed (or empty)"}],
+ "waiting_orders": [{"symbol": "...", "action": "keep" | "cancel", "reason": "one sentence"}]}"""
 
 
-def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None):
+def _business_days_ahead(start, n):
+    d = start
+    while n > 0:
+        d += dt.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def wait_expiry_date(days, earnings=None, today=None):
+    """Last valid day for a pullback order: N trading days out, but never on/after earnings."""
+    today = today or dt.date.today()
+    end = _business_days_ahead(today, max(1, min(5, int(days or 3))))
+    if earnings:
+        try:
+            ed = dt.date.fromisoformat(earnings[:10])
+            if ed > today:
+                before = ed - dt.timedelta(days=1)
+                while before.weekday() >= 5:
+                    before -= dt.timedelta(days=1)
+                end = min(end, before)
+        except ValueError:
+            pass
+    return end
+
+
+def _atr_of(p, it):
+    """Average daily range in dollars for a pick (from its screen stats)."""
+    try:
+        pct = (p.get("stats") or {}).get("atr_pct") or p.get("atr_pct")
+        price = p.get("price") or it.get("entry")
+        return float(pct) * float(price) if pct and price else None
+    except (TypeError, ValueError):
+        return None
+
+
+def apply_guardrails(dec, plan, price, atr, wait_limit=None):
+    """Enforce the stop floor and minimum reward:risk at the buy price (entry_high).
+    Returns (decision, plan, wait_limit, notes)."""
+    notes = []
+    plan = dict(plan)
+    eh, stop, tgt = plan.get("entry_high"), plan.get("stop"), plan.get("target")
+    if not (eh and stop and tgt):
+        return dec, plan, wait_limit, notes
+    if atr and eh - stop < config.MIN_STOP_ATR * atr:
+        new_stop = round(eh - config.MIN_STOP_ATR * atr, 2)
+        notes.append(f"Stop widened from ${stop:.2f} to ${new_stop:.2f} ({config.MIN_STOP_ATR:g}x the "
+                     f"${atr:.2f} average daily range) so normal swings don't trigger it.")
+        stop = plan["stop"] = new_stop
+        if plan.get("entry_low") and plan["entry_low"] <= stop:
+            plan["entry_low"] = round(min(eh, stop + 0.25 * atr), 2)
+    rr = (tgt - eh) / (eh - stop) if eh > stop else 0
+    k = config.MIN_REWARD_RISK
+    ok_price = round((tgt + k * stop) / (1 + k), 2)           # buy price where reward:risk = k
+    if dec == "buy_now" and rr < k:
+        dec = "wait"
+        sane = price and stop < ok_price < price and ok_price > 0.85 * price
+        wait_limit = ok_price if sane else None
+        notes.append(f"Changed from BUY NOW to WAIT: reward:risk at ${eh:.2f} is {rr:.1f}:1, below the "
+                     f"{k:g}:1 minimum" + (f"; it reaches {k:g}:1 at ${ok_price:.2f}." if sane else "."))
+    elif dec == "wait" and wait_limit and wait_limit > ok_price:
+        if price and stop < ok_price and ok_price > 0.85 * price:
+            notes.append(f"Pullback price lowered from ${wait_limit:.2f} to ${ok_price:.2f} so reward:risk "
+                         f"is at least {k:g}:1.")
+            wait_limit = ok_price
+    return dec, plan, wait_limit, notes
+
+
+def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regime=None, waiting=None,
+             holdings=None, model=None, max_searches=None):
     """items: Buy plan rows (symbol, shares, dollars, risk, entry, stop, target...)."""
     runner = runner or clients.claude
     cands = []
@@ -248,18 +348,24 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
         p = picks_by_sym.get(it["symbol"], {})
         c = _candidate(p, deep) if p else {"symbol": it["symbol"], "deep": deep.get(it["symbol"], {})}
         c["position"] = {k: it.get(k) for k in ("shares", "dollars", "risk", "pct_equity")}
+        if it.get("only_if_cancel"):
+            c["only_if_cancel"] = it["only_if_cancel"]
         c["plan"] = {"entry_low": it.get("entry_low"), "entry_high": it.get("entry"), "stop": it.get("stop"),
                      "target": it.get("target")}
         cands.append(c)
     payload = {"as_of": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
-               "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands}
+               "market": {"spy": spy_out, "note": market_note, "regime": regime}, "buy_plan": cands,
+               "your_holdings": holdings or [], "waiting_orders": waiting or []}
     tools = None
     if config.TOP_PICK_WEB_SEARCH:
-        tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": config.WEB_SEARCH_MAX_USES}]
-    text, usage, meta = runner(PLAN_SYSTEM, "Buy plan (prices ~15 minutes delayed):\n" +
+        tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search",
+                  "max_uses": max_searches or config.WEB_SEARCH_MAX_USES}]
+    system = PLAN_SYSTEM.replace("{min_rr}", f"{config.MIN_REWARD_RISK:g}").replace(
+        "{min_atr}", f"{config.MIN_STOP_ATR:g}")
+    text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
-                               max_tokens=10000, model=config.TOP_PICK_MODEL, tools=tools, return_meta=True)
-    data = _extract_json(text)
+                               max_tokens=10000, model=model or config.TOP_PICK_MODEL, tools=tools, return_meta=True)
+    data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL, require="stocks")
     by_item = {it["symbol"]: it for it in items}
     stocks = []
     for s in data.get("stocks", []):
@@ -279,6 +385,22 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
                 plan, src = {k: round(v, 2) for k, v in new.items()}, "ai"
         except (KeyError, TypeError, ValueError):
             pass
+        price_now = (picks_by_sym.get(sym) or {}).get("price") or it.get("entry")
+        wl_in = None
+        if dec == "wait" and s.get("wait_limit"):
+            try:
+                wl_in = float(s["wait_limit"])
+            except (TypeError, ValueError):
+                wl_in = None
+        dec, plan, wl_in, rule_notes = apply_guardrails(dec, plan, price_now,
+                                                         _atr_of(picks_by_sym.get(sym) or {}, it), wl_in)
+        if rule_notes:
+            src = src + "+rules"
+            if wl_in:
+                s["wait_limit"] = wl_in
+                s.setdefault("wait_days", 3)
+                if not s.get("wait_for"):
+                    s["wait_for"] = f"a pullback to ${wl_in:.2f}"
         try:
             conv = max(1, min(5, int(s.get("conviction") or 3)))
         except (TypeError, ValueError):
@@ -288,14 +410,33 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
             d.pop(k, None)
         for a in d.get("articles") or []:
             a.pop("text", None)
+        wl, wd, wexp = None, None, None
+        if dec == "wait" and s.get("wait_limit"):
+            try:
+                wl = round(float(s["wait_limit"]), 2)
+                price = float((picks_by_sym.get(sym) or {}).get("price") or it.get("entry"))
+                if not (plan["stop"] < wl < price and wl > 0.85 * price):
+                    wl = None                      # outside sane bounds: no pullback order
+            except (TypeError, ValueError):
+                wl = None
+            if wl:
+                wd = max(1, min(5, int(s.get("wait_days") or 3))) if str(s.get("wait_days") or "3").isdigit() else 3
+                wexp = wait_expiry_date(wd, (picks_by_sym.get(sym) or {}).get("earnings")).isoformat()
+                if wexp <= dt.date.today().isoformat():
+                    wl, wd, wexp = None, None, None   # earnings too close: no time to wait
         stocks.append({"symbol": sym, "decision": dec, "headline": s.get("headline", ""),
+                       "wait_limit": wl, "wait_days": wd, "wait_until": wexp,
                        "why_now": s.get("why_now", ""), "bull_case": s.get("bull_case") or [],
                        "bear_case": s.get("bear_case") or [], "invalidation": s.get("invalidation", ""),
                        "wait_for": s.get("wait_for", ""), "horizon": s.get("horizon", ""), "conviction": conv,
                        "web_findings": s.get("web_findings", ""), "plan": plan, "plan_source": src, "deep": d,
+                       "rule_notes": rule_notes,
                        "name": (picks_by_sym.get(sym) or {}).get("name"), "sector": (picks_by_sym.get(sym) or {}).get("sector"),
                        "price_at_review": (picks_by_sym.get(sym) or {}).get("price")})
-    if not stocks:
+    wsyms = {w["symbol"] for w in (waiting or [])}
+    wdec = [{"symbol": str(w.get("symbol", "")).upper(), "action": "cancel" if w.get("action") == "cancel" else "keep",
+             "reason": w.get("reason", "")} for w in data.get("waiting_orders", []) if str(w.get("symbol", "")).upper() in wsyms]
+    if not stocks and not wdec and items:
         raise ValueError("plan review returned no usable stocks")
-    return {"summary": data.get("summary", ""), "stocks": stocks, "sources": meta.get("citations", [])[:10],
-            "searches": meta.get("queries", []), "usage": usage, "model": config.TOP_PICK_MODEL}
+    return {"summary": data.get("summary", ""), "stocks": stocks, "waiting_decisions": wdec, "sources": meta.get("citations", [])[:10],
+            "searches": meta.get("queries", []), "usage": usage, "model": model or config.TOP_PICK_MODEL}
