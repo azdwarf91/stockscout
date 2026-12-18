@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from . import ai, alerts, config, exits, scorecard, scoring, sizing, swaps, toppick, tracker, trading
+from . import ai, alerts, config, costs, exits, scorecard, scoring, sizing, swaps, toppick, tracker, trading
 from .clients import SEC, Alpaca, Finnhub
 
 log = logging.getLogger("engine")
@@ -50,6 +50,7 @@ class Engine:
         self.feat_cache = {}
         self.scored_rows = []
         self.force_review = False
+        self.force_swaps_manual = False
         self.force_swaps = False
         os.makedirs(config.DATA_DIR, exist_ok=True)
 
@@ -465,37 +466,41 @@ class Engine:
         self._save_json("meta.json", self.meta)
         self._status(ai_running=True)
         try:
-            syms = [r["symbol"] for r in self.shortlist]
-            enrich = self.enrich(syms)
-            self._mark_affordable(self.shortlist)
-            res = self.ai_runner(self.shortlist, self.spy_feat, enrich)
-            by_sym = {r["symbol"]: r for r in self.shortlist}
-            picks = []
-            for i, p in enumerate(res["picks"]):
-                r = by_sym[p["symbol"]]
-                news = [{"headline": n.get("headline"), "url": n.get("url"), "source": n.get("source")}
-                        for n in (enrich[p["symbol"]].get("news") or [])[:3]]
-                extra = {k: p[k] for k in ("conviction", "thesis", "catalysts", "risks", "horizon",
-                                           "plan", "plan_source")}
-                extra["news"] = news
-                extra["analysts"] = enrich[p["symbol"]].get("recommendation")
-                out = self._pick_out(r, extra)
-                out["rank"] = i + 1
-                picks.append(out)
-            self.meta["last_ai"] = iso(now_utc())
-            self._save_json("meta.json", self.meta)
-            self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""),
-                          market_note_at=self.meta["last_ai"])
-            self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
-                         ai_usage=res.get("usage"))
-            log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))
-            self._track([dict(symbol=p["symbol"], kind="ai_top10", price=p.get("price"),
-                              stop=(p.get("plan") or {}).get("stop"), target=(p.get("plan") or {}).get("target"),
-                              conviction=p.get("conviction")) for p in picks] +
-                        [dict(symbol=q["symbol"], kind="screen", price=q.get("price"))
-                         for q in (self.state.get("quant") or [])[:10]])
+            with costs.job("top10"):
+                self._run_ai_inner()
         finally:
             self._status(ai_running=False)
+
+    def _run_ai_inner(self):
+        syms = [r["symbol"] for r in self.shortlist]
+        enrich = self.enrich(syms)
+        self._mark_affordable(self.shortlist)
+        res = self.ai_runner(self.shortlist, self.spy_feat, enrich)
+        by_sym = {r["symbol"]: r for r in self.shortlist}
+        picks = []
+        for i, p in enumerate(res["picks"]):
+            r = by_sym[p["symbol"]]
+            news = [{"headline": n.get("headline"), "url": n.get("url"), "source": n.get("source")}
+                    for n in (enrich[p["symbol"]].get("news") or [])[:3]]
+            extra = {k: p[k] for k in ("conviction", "thesis", "catalysts", "risks", "horizon",
+                                       "plan", "plan_source")}
+            extra["news"] = news
+            extra["analysts"] = enrich[p["symbol"]].get("recommendation")
+            out = self._pick_out(r, extra)
+            out["rank"] = i + 1
+            picks.append(out)
+        self.meta["last_ai"] = iso(now_utc())
+        self._save_json("meta.json", self.meta)
+        self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""),
+                      market_note_at=self.meta["last_ai"])
+        self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
+                     ai_usage=res.get("usage"))
+        log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))
+        self._track([dict(symbol=p["symbol"], kind="ai_top10", price=p.get("price"),
+                          stop=(p.get("plan") or {}).get("stop"), target=(p.get("plan") or {}).get("target"),
+                          conviction=p.get("conviction")) for p in picks] +
+                    [dict(symbol=q["symbol"], kind="screen", price=q.get("price"))
+                     for q in (self.state.get("quant") or [])[:10]])
 
     # ------------------------------------------------------------ top pick
     def run_top_pick(self, slot):
@@ -552,19 +557,13 @@ class Engine:
         finally:
             self._status(top_pick_running=False)
 
-    def run_plan_review(self, slot, picks, today):
-        """Deep review of the stocks in the Buy plan (what the account can actually afford)."""
-        from . import sizing
+    def _plan_inputs(self):
         pf = trading.portfolio(self.alpaca)
         st = self.get_state()
         st["plan_review"] = None                          # size the plan fresh, before this review
         plan = sizing.buy_plan(pf, st, self.profiles)
         items = plan["items"][:5]
-        at = iso(now_utc())
         waiting = trading.waiting_orders(self.alpaca)
-        for w in waiting:
-            r = next((x for x in ((self.state.get("plan_review") or {}).get("stocks") or []) if x["symbol"] == w["symbol"]), {})
-            w["original_reason"] = r.get("wait_for") or r.get("headline")
         extras = []
         if waiting and not plan.get("paused"):
             # what the cash held by waiting pullback orders could buy instead, so the review can weigh it
@@ -576,6 +575,72 @@ class Engine:
                           for i in sizing.buy_plan(pf2, st, self.profiles)["items"] if i["symbol"] not in have][:3]
             except Exception as e:
                 log.info("freed-cash plan: %s", e)
+        return pf, st, plan, items, waiting, extras
+
+    def _market_days_since(self, iso_ts):
+        if not iso_ts:
+            return 99
+        try:
+            d = dt.datetime.fromisoformat(iso_ts).astimezone(ET).date()
+        except ValueError:
+            return 99
+        today, n = dt.datetime.now(ET).date(), 0
+        while d < today:
+            d += dt.timedelta(days=1)
+            n += d.weekday() < 5
+        return n
+
+    def review_reason(self, items, waiting, extras, regime):
+        """Why the morning review is worth paying for today, or None (no AI call: nothing to decide).
+        Over the monthly AI budget only a stock that fits right now, or an order about to expire, counts."""
+        today = dt.datetime.now(ET).date()
+        last = self.meta.get("last_full_review") or {}
+        if items:
+            return f"{', '.join(i['symbol'] for i in items[:3])} fit{'s' if len(items) == 1 else ''} the account"
+        for w in waiting:
+            try:
+                until = dt.date.fromisoformat(str(w.get("until"))[:10])
+            except ValueError:
+                until = None
+            if until and (until - today).days <= 1:
+                return f"the {w['symbol']} order expires {until.isoformat()}"
+            if w.get("note"):
+                return f"the {w['symbol']} order is held for review"
+        if costs.over_budget():
+            return None
+        if regime and last.get("regime") and regime != last.get("regime"):
+            return f"the market changed from {last['regime']} to {regime}"
+        ex = sorted(i["symbol"] for i in extras)
+        if ex and ex != sorted(last.get("extras") or []):
+            return f"{', '.join(ex)} could replace a waiting order"
+        if waiting and self._market_days_since(last.get("at")) >= config.REVIEW_EVERY_DAYS:
+            return f"waiting orders haven't been reviewed for {config.REVIEW_EVERY_DAYS}+ market days"
+        return None
+
+    def run_plan_review(self, slot, picks, today):
+        """Deep review of the stocks in the Buy plan (what the account can actually afford)."""
+        with costs.job("plan_review"):
+            return self._run_plan_review(slot, picks, today)
+
+    def _run_plan_review(self, slot, picks, today):
+        pf, st, plan, items, waiting, extras = self._plan_inputs()
+        at = iso(now_utc())
+        regime = (self.state.get("regime") or {}).get("level")
+        if slot != "manual" and (items or waiting) and not plan.get("paused"):
+            why = self.review_reason(items, waiting, extras, regime)
+            if not why:
+                note = ("Nothing to decide today (no stock fits, no order expiring, nothing new), so the "
+                        "morning review was skipped to save AI cost.")
+                self._status(review_skip_note=note, review_skip_at=at)
+                trading.log_event("plan_review_skipped", "-", {}, result=note)
+                log.info("plan review skipped: nothing to decide")
+                return
+            self._status(review_skip_note=None, review_reason=why)
+        self.meta["last_full_review"] = {"at": at, "regime": regime, "extras": sorted(i["symbol"] for i in extras)}
+        self._save_json("meta.json", self.meta)
+        for w in waiting:
+            r = next((x for x in ((self.state.get("plan_review") or {}).get("stocks") or []) if x["symbol"] == w["symbol"]), {})
+            w["original_reason"] = r.get("wait_for") or r.get("headline")
         if not items and not waiting:
             reason = ("the market is in a downtrend, so new buys are paused" if plan.get("paused") else
                       "no room for new positions: cash or the risk limit is used up" if plan["skipped"] or picks
@@ -817,6 +882,24 @@ class Engine:
             log.info("features_for %s: %s", sym, e)
             return None
 
+    def _top10_worth_refreshing(self):
+        """Before the morning review: rewrite the top 10 only if the review will run, or the list is
+        getting old (it feeds the track record and the comparison). Saves the call on idle days."""
+        if not (config.TRADING_ENABLED and config.ALPACA_KEY_ID):
+            return True
+        age = self._market_days_since(self.meta.get("last_ai"))
+        if age >= (5 if costs.over_budget() else 2):
+            return True
+        if costs.over_budget():
+            return False
+        try:
+            pf, st, plan, items, waiting, extras = self._plan_inputs()
+        except Exception:
+            return True
+        if plan.get("paused"):
+            return False
+        return bool(self.review_reason(items, waiting, extras, (self.state.get("regime") or {}).get("level")))
+
     def _ai_ran_today(self):
         last = self.meta.get("last_ai")
         if not last:
@@ -1032,12 +1115,20 @@ class Engine:
         now_et = dt.datetime.now(ET)
         hh, mm = (int(x) for x in config.POSITION_REVIEW_TIME_ET.split(":"))
         today = now_et.date().isoformat()
-        due = (is_open and now_et.hour * 60 + now_et.minute >= hh * 60 + mm and
+        due_at = hh * 60 + mm
+        try:            # early-close days (e.g. Dec 24): review an hour before the actual close
+            close_et = parse_ts(self.clock["next_close"]).astimezone(ET)
+            if close_et.date() == now_et.date():
+                due_at = min(due_at, close_et.hour * 60 + close_et.minute - 60)
+        except (KeyError, TypeError, ValueError):
+            pass
+        due = (is_open and now_et.hour * 60 + now_et.minute >= due_at and
                self.meta.get("review_done") != today)
         early = None
         if not due and is_open and self.meta.get("early_review") != today and self.meta.get("review_done") != today:
             early = self._early_review_reason(now_et)
         if due or self.force_review or early:
+            manual = self.force_review
             self.force_review = False
             if due:
                 self.meta["review_done"] = today        # only the scheduled run counts as the daily review
@@ -1050,9 +1141,13 @@ class Engine:
             retrying = False
             try:
                 kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
-                res = exits.ai_review(self.alpaca, self.features_for, self.earnings, self.finnhub,
-                                      research_fn=lambda ps: swaps.holding_research(self, ps),
-                                      regime=(self.state.get("regime") or {}).get("level"), **kwargs)
+                with costs.job("position_review"):
+                    res = exits.ai_review(self.alpaca, self.features_for, self.earnings, self.finnhub,
+                                          research_fn=lambda ps: swaps.holding_research(self, ps),
+                                          regime=(self.state.get("regime") or {}).get("level"),
+                                          force=bool(early) or manual,
+                                          lean=costs.over_budget(), **kwargs)
+                self._status(review_skipped=res.get("skipped"))
                 self._status(last_review=iso(now_utc()), last_review_actions=res.get("actions"))
                 for n in res.get("notes") or []:
                     if n["action"] == "sold":
@@ -1086,7 +1181,18 @@ class Engine:
             kwargs = {"runner": self.claude_runner} if self.claude_runner else {}
             before = {h["symbol"]: (h["verdict"], h.get("swap_to"))
                       for h in ((self.state.get("swaps") or {}).get("holdings") or [])}
-            res = swaps.review(self, **kwargs)
+            if costs.over_budget() and not self.force_swaps_manual:
+                log.info("swap review skipped: monthly AI budget reached")
+                return
+            with costs.job("swaps"):
+                res = swaps.review(self, **kwargs)
+            if res.get("no_ai"):
+                # nothing worth asking about: keep showing the last real comparison, with today's note
+                prev = dict(self.state.get("swaps") or {}) or res
+                prev["note"], prev["note_at"] = res["summary"], res["at"]
+                self._publish(swaps=prev)
+                log.info("swap review: %s", res["summary"])
+                return
             try:
                 done = self.auto_swap(res)
             except Exception as e:
@@ -1105,6 +1211,7 @@ class Engine:
         except Exception as e:
             self._error("swap review", e)
         finally:
+            self.force_swaps_manual = False
             self._status(swaps_running=False)
 
     def auto_swap(self, res):
@@ -1525,6 +1632,8 @@ class Engine:
             if ai_due and not self.force_ai and self.state.get("picks_source") == "ai" and is_open and \
                     self._ai_ran_today() and self._nothing_fits():
                 ai_due = False          # account full: one AI top 10 a day is enough (saves cost)
+            if ai_due and not self.force_ai and config.AI_DAILY_ONLY and self.state.get("picks_source") == "ai":
+                ai_due = False          # written once a day, just before the morning review
             if ai_due and self._minutes_since("last_ai_attempt") >= 5:
                 self.force_ai = False
                 self.meta["post_close_ai_due"] = False
@@ -1547,7 +1656,7 @@ class Engine:
                     slots[today].append(sl)
             self.meta["top_pick_slots"] = slots
             self._save_json("meta.json", self.meta)
-            if slot != "manual" and self._minutes_since("last_ai") > 120:
+            if slot != "manual" and self._minutes_since("last_ai") > 120 and self._top10_worth_refreshing():
                 try:
                     self.run_ai()  # make sure the pick is chosen from a fresh top 10
                 except Exception as e:

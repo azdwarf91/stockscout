@@ -23,7 +23,8 @@ Rules:
 case is mainly technical.
 - Mention material risks, especially earnings dates inside the holding window, extended moves \
 and high volatility.
-- Plain English, specific, no hype. 2-4 sentence thesis.
+- Plain English, specific, no hype. 2-3 sentence thesis; at most 2 catalysts and 2 risks, each under 12 words (keep it short: \
+write-ups are paid per word).
 - conviction: 1 (marginal) to 5 (high).
 - The investor's account is small. Each candidate has "fits_account": false means even one share \
 risks more than the account's per-trade limit (or costs more than its one-stock limit), so it can \

@@ -8,6 +8,8 @@ import datetime as dt
 import json
 import logging
 import os
+import contextlib
+import contextvars
 import threading
 
 from zoneinfo import ZoneInfo
@@ -50,6 +52,21 @@ def price_of(model, usage):
     return tokens + searches
 
 
+_JOB = contextvars.ContextVar("ai_job", default="other")
+JOB_NAMES = {"top10": "Top 10 write-ups", "plan_review": "Morning Buy plan review",
+             "position_review": "Position review", "swaps": "Holdings comparison", "other": "Other"}
+
+
+@contextlib.contextmanager
+def job(name):
+    """Tag every Claude call made inside this block with a job name, for the per-job cost line."""
+    tok = _JOB.set(name)
+    try:
+        yield
+    finally:
+        _JOB.reset(tok)
+
+
 def _path():
     return os.path.join(config.DATA_DIR, "costs.json")
 
@@ -72,6 +89,9 @@ def add(model, usage, today=None):
             d.setdefault("since", day)
             days = d.setdefault("days", {})
             days[day] = round(days.get(day, 0) + cost, 6)
+            jm = d.setdefault("jobs", {}).setdefault(day[:7], {})
+            jname = _JOB.get()
+            jm[jname] = round(jm.get(jname, 0) + cost, 6)
             d["calls"] = d.get("calls", 0) + 1
             tmp = _path() + ".tmp"
             with open(tmp, "w") as fh:
@@ -93,12 +113,27 @@ def summary(start=None, today=None, d=None):
     tracked = sum(v for k, v in days.items() if not start or k >= start)
     before = config.AI_COST_BEFORE
     since = d.get("since")
-    n_days = max(1, len([k for k in days if k >= (since or "")]))
-    per_day = sum(days.values()) / n_days if days else 0.0
+    recent = sorted(days)[-10:]               # the last 10 days with any AI use: tracks today's setup
+    per_day = sum(days[k] for k in recent) / len(recent) if recent else 0.0
     return {"since": since, "calls": d.get("calls", 0),
             "today": round(days.get(today.isoformat(), 0), 4),
             "month": round(sum(v for k, v in days.items() if k.startswith(month)), 4),
             "tracked": round(tracked, 4), "before": before,
             "total": round(tracked + before, 4),
             "per_month_est": round(per_day * 21, 2),       # about 21 market days a month
+            "jobs": {JOB_NAMES.get(k, k): round(v, 4) for k, v in
+                     sorted(((d.get("jobs") or {}).get(month) or {}).items(), key=lambda kv: -kv[1])},
+            "budget": config.AI_BUDGET_MONTH,
             "complete": bool(before) or not start or (since or "9999") <= start}
+
+
+def month_spend(today=None):
+    today = today or dt.datetime.now(ET).date()
+    month = today.strftime("%Y-%m")
+    return sum(v for k, v in (load().get("days") or {}).items() if k.startswith(month))
+
+
+def over_budget(today=None):
+    """True once this month's AI spend reaches AI_BUDGET_MONTH (0 = no cap)."""
+    b = config.AI_BUDGET_MONTH
+    return bool(b) and month_spend(today) >= b

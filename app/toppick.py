@@ -252,7 +252,10 @@ Otherwise keep the order and say wait or skip for the candidate.
 
 "waiting_orders" lists pullback limit orders the investor already placed from earlier reviews. For \
 each, decide "keep" or "cancel" (cancel if the story has changed: bad news, earnings now too close, \
-trend broken, or the setup is no longer attractive).
+trend broken, or the setup is no longer attractive). Also cancel an order that is unlikely to fill: \
+if the price is more than about 2 daily ranges (ATR) above its limit with 2 market days or less \
+left, it rarely fills, and its risk budget is better freed for a higher-ranked stock (especially \
+one listed with "only_if_cancel").
 
 End your reply with ONLY this JSON object (no text after it):
 {"summary": "1-2 sentences on the plan overall and the market",

@@ -35,6 +35,20 @@ SITE_PASSWORD = _s("SITE_PASSWORD")
 
 # --- Schedule ---
 SCAN_MINUTES = _i("SCAN_MINUTES", 15)            # quant re-rank while market is open
+# Cost saving: the AI top 10 is written once a day, right before the morning review (only that run
+# can lead to a trade). Set AI_DAILY_ONLY=false to refresh every AI_REFRESH_MINUTES again.
+AI_DAILY_ONLY = _s("AI_DAILY_ONLY", "true").lower() in ("1", "true", "yes")
+# Monthly AI spending cap in dollars (0 = none). Near it, only calls that can lead to a trade run.
+AI_BUDGET_MONTH = _f("AI_BUDGET_MONTH", 2.5)
+# The morning review only runs when it can decide something, but at least every this many market days.
+REVIEW_EVERY_DAYS = _i("REVIEW_EVERY_DAYS", 3)
+# Position review: a holding gets Claude's review only when something changed (moved this many ATRs
+# since its last review, near its stop or watch level, new headlines, earnings soon), or at least
+# every POSITION_REVIEW_EVERY_DAYS market days. Stops and watch levels are checked every 15 min anyway.
+POSITION_REVIEW_MOVE_ATR = _f("POSITION_REVIEW_MOVE_ATR", 1.0)
+POSITION_REVIEW_EVERY_DAYS = _i("POSITION_REVIEW_EVERY_DAYS", 3)
+# Swaps: holdings younger than this many days aren't compared (no AI call)
+SWAP_MIN_DAYS_HELD = _i("SWAP_MIN_DAYS_HELD", 3)
 AI_REFRESH_MINUTES = _i("AI_REFRESH_MINUTES", 180)  # AI top-10 write-ups while open (~3 a day)
 AI_MAX_CALLS_PER_DAY = _i("AI_MAX_CALLS_PER_DAY", 4)
 ANTHROPIC_MODEL = _s("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -61,7 +75,7 @@ TOP_PICK_MODEL = _s("TOP_PICK_MODEL", "claude-opus-5-5")
 TOP_PICK_TIMES_ET = [t.strip() for t in _s("TOP_PICK_TIMES_ET", "10:30").split(",") if t.strip()]  # 7:30am PT
 TOP_PICK_MAX_PER_DAY = _i("TOP_PICK_MAX_PER_DAY", 4)   # plan reviews per day (scheduled + button)
 TOP_PICK_WEB_SEARCH = _s("TOP_PICK_WEB_SEARCH", "true").lower() in ("1", "true", "yes")
-WEB_SEARCH_MAX_USES = _i("WEB_SEARCH_MAX_USES", 6)
+WEB_SEARCH_MAX_USES = _i("WEB_SEARCH_MAX_USES", 3)
 WEB_SEARCH_TOOL = _s("WEB_SEARCH_TOOL", "web_search_20250305")
 # SEC asks automated tools to identify themselves with a contact email
 SEC_USER_AGENT = _s("SEC_USER_AGENT", "StockScout personal research tool stockscout@example.com")

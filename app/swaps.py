@@ -200,8 +200,25 @@ def review(engine, runner=None):
         keep = [a for a in ok_rules if _affordable(a, cash, risk)]
         too_big[c["symbol"]] = [a["symbol"] for a in ok_rules if a not in keep]
         fails[c["symbol"]] = [a["symbol"] for a in c["candidates"] if a not in ok_rules]
+        # only alternatives that clearly beat the holding are worth an AI call
+        h = c.get("holding") or {}
+        if h.get("rr_now") is not None or h.get("score") is not None:
+            keep = [a for a in keep if (a.get("rr_at_buy") or 0) >= (h.get("rr_now") or 0) + 0.5
+                    or (a.get("score") or 0) >= (h.get("score") or 0) + 3]
         c["candidates"] = keep
-    research = holding_research(engine, pf["positions"]) if sets else {}
+    # fresh positions aren't compared: a swap within days of buying is churn (and costs an AI call)
+    young = set()
+    for c in sets:
+        first = (recs.get(c["symbol"]) or {}).get("first_seen")
+        try:
+            if (dt.date.today() - dt.date.fromisoformat(first)).days < config.SWAP_MIN_DAYS_HELD:
+                young.add(c["symbol"])
+        except (TypeError, ValueError):
+            pass
+    for c in sets:
+        if c["symbol"] in young:
+            c["candidates"] = []
+    research = holding_research(engine, pf["positions"]) if any(c["candidates"] for c in sets) else {}
     if not sets:
         return {"at": _now(), "summary": "No holdings to review.", "holdings": []}
     items, inputs = [], {}
@@ -223,7 +240,10 @@ def review(engine, runner=None):
         items.append(item)
         inputs[sym] = item
     if not any(i["alternatives"] for i in items):
-        return {"at": _now(), "summary": "No alternatives available yet (waiting for the first ranking).", "holdings": []}
+        return {"at": _now(), "holdings": [], "no_ai": True,
+                "summary": "No alternative clearly beats a holding that's at least "
+                           f"{config.SWAP_MIN_DAYS_HELD} days old, so Claude wasn't asked (no AI cost). "
+                           "Holdings are kept."}
     payload = {"account": {"buying_power": pf["account"]["buying_power"], "equity": pf["account"]["equity"],
                            "mode": pf["mode"]}, "market_regime": (engine.get_state().get("regime") or {}).get("level"),
                "holdings": items}
