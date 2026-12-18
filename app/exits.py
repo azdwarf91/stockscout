@@ -254,7 +254,7 @@ def _remember_review(sym, a, act, price):
         d = load()
         if sym not in d:
             return
-        d[sym]["last_review"] = {"date": dt.date.today().isoformat(), "action": act,
+        d[sym]["last_review"] = {"date": dt.date.today().isoformat(), "action": act, "price": price,
                                  "reason": a.get("reason", ""), "fundamental": a.get("fundamental", ""),
                                  "key_risk": a.get("key_risk", ""), "watch": watch}
         d[sym]["watch"] = watch
@@ -377,17 +377,74 @@ def _stop_floor(ns, price, atr):
                    f"${atr:.2f} average daily range below the price.)")
 
 
-def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=None, regime=None):
+def _market_days(since_iso, today):
+    try:
+        d = dt.date.fromisoformat(str(since_iso)[:10])
+    except (TypeError, ValueError):
+        return 99
+    n = 0
+    while d < today:
+        d += dt.timedelta(days=1)
+        n += d.weekday() < 5
+    return n
+
+
+def review_trigger(p, rec, f, earnings_date, today=None, lean=False):
+    """Why this holding needs Claude's review today, or None. Stops, targets and watch levels are
+    checked every 15 minutes without AI, so Claude is only paid to look when something changed.
+    lean (over the monthly AI budget): only the urgent reasons."""
+    today = today or dt.date.today()
+    last = rec.get("last_review") or {}
+    price, atr = p["price"], (f or {}).get("atr")
+    stop = (p.get("stop") or {}).get("price")
+    watch = (rec.get("watch") or {}).get("below")
+    if not last:
+        return "first review"
+    if rec.get("watch_hit"):
+        return "its watch level was hit"
+    if atr:
+        moved = abs(price - (last.get("price") or price)) / atr
+        if moved >= (2 if lean else config.POSITION_REVIEW_MOVE_ATR):
+            return f"moved {moved:.1f} average daily ranges since the last review"
+        if stop and price - stop <= atr:
+            return "within one daily range of its stop"
+        if watch and price - watch <= 0.5 * atr:
+            return "close to its watch level"
+    if earnings_date:
+        try:
+            days = (dt.date.fromisoformat(str(earnings_date.get("date") if isinstance(earnings_date, dict)
+                                              else earnings_date)[:10]) - today).days
+            if 0 <= days <= 7:
+                return f"earnings in {days} days"
+        except (TypeError, ValueError):
+            pass
+    if lean:
+        return None
+    gain_r = ((price - p["avg"]) / rec["R"]) if rec.get("R") else None
+    if gain_r is not None and gain_r >= 1.5 and last.get("action") == "hold":
+        return "past +1.5R with no profit protection yet"
+    if _market_days(last.get("date"), today) >= config.POSITION_REVIEW_EVERY_DAYS:
+        return f"not reviewed for {config.POSITION_REVIEW_EVERY_DAYS}+ market days"
+    return None
+
+
+def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=None, regime=None,
+              force=False, lean=False):
     runner = runner or clients.claude
     pf = trading.portfolio(broker)
     recs = track(pf["positions"])
-    items = []
+    items, skipped = [], {}
     for p in pf["positions"]:
         sym = p["symbol"]
         rec = recs.get(sym, {})
         if not rec.get("auto", True) or p["qty"] < 1:
             continue
         f = features_for(sym) or {}
+        if not force:
+            why = review_trigger(p, rec, f, earnings.get(sym), lean=lean)
+            if not why:
+                skipped[sym] = "no change worth a review"
+                continue
         R = rec.get("R")
         try:
             news = [n.get("headline") for n in (finnhub.company_news(sym) or [])[:6]]
@@ -405,7 +462,7 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             "news_7d": news,
             "previous_review": rec.get("last_review"), "watch_triggered": rec.get("watch_hit")})
     if not items:
-        return {"reviewed": 0, "actions": []}
+        return {"reviewed": 0, "actions": [], "skipped": skipped}
     if research_fn:
         res = research_fn([p for p in pf["positions"] if p["symbol"] in {i["symbol"] for i in items}])
         for i in items:
@@ -467,4 +524,4 @@ def ai_review(broker, features_for, earnings, finnhub, runner=None, research_fn=
             trading.log_event("ai_exit", sym, {"action": act}, error=str(e))
             reason += f" (failed: {e})"
         _note(sym, f"AI review ({act}): {reason}")
-    return {"reviewed": len(items), "actions": done, "notes": notes, "usage": usage}
+    return {"reviewed": len(items), "actions": done, "notes": notes, "usage": usage, "skipped": skipped}

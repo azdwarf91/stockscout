@@ -157,6 +157,7 @@ async def t_auto(request):
 async def t_swapcheck(request):
     def go(_):
         engine.force_swaps = True
+        engine.force_swaps_manual = True
         engine._status(swaps_queued=True)
         return {"ok": True}
     return await _trade_call(request, go)
