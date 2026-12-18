@@ -440,7 +440,9 @@ function renderTopPick(s) {
     lastRv ? `${justNow(lastRv) ? '<span class="busy done">✓</span> ' : ""}Last reviewed: <b>${new Date(lastRv).toLocaleString([], {weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})}</b>` : "Not reviewed yet",
     st.reviews_max ? `${st.reviews_today || 0} of ${st.reviews_max} reviews used today` : "",
     nextReviewText(st, lastRv),
-    noteRecent ? `<span class="msg-warn">${esc(st.top_pick_note)}</span>` : ""].filter(Boolean).join(" · ");
+    noteRecent ? `<span class="msg-warn">${esc(st.top_pick_note)}</span>` : "",
+    st.review_skip_note && st.review_skip_at && (!lastRv || new Date(st.review_skip_at) > new Date(lastRv)) ?
+      `<span class="note">${esc(ago(st.review_skip_at))}: ${esc(st.review_skip_note)}</span>` : ""].filter(Boolean).join(" · ");
   if (!tp) {
     $("toppick").innerHTML = `<div class="empty">${st.top_pick_running ? "Deep review running now (2–5 minutes)…" :
       `The first Top Pick is chosen at ${esc(times.split(" and ")[0])} on the next market day, or press “Re-run top pick”.`}</div>`;
@@ -669,7 +671,7 @@ async function loadPortfolio() {
       return `<details class="cmp" id="cmp-${esc(c.symbol)}"><summary><b>${esc(c.symbol)}</b> ${label ? "· " + label : "· not checked yet"}</summary>${verdict}${table}</details>`;
     }).join("");
     const swBusy = busy(mg.swaps_queued, mg.swaps_running, sw.at, "comparing your holdings", "1–2 min");
-    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"}${swStale(sw.at) ? ` · <b style="color:var(--warn,#b45309)">from ${esc(new Date(sw.at).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"}))}, out of date until today's review</b>` : ""} · runs automatically each market day after the ${esc(etToLocal(mg.review_time_et || "12:00"))} position review</span></h3>
+    swHtml = `<div class="swaps"><div class="rowbtn"><h3 style="margin:0">Compare holdings <span class="sub">${sw.at ? "Claude checked " + ago(sw.at) : "not checked by Claude yet"}${swStale(sw.at) && !(sw.note_at && !swStale(sw.note_at)) ? ` · <b style="color:var(--warn,#b45309)">from ${esc(new Date(sw.at).toLocaleDateString([], {weekday: "short", month: "short", day: "numeric"}))}, out of date until today's review</b>` : ""} · runs automatically each market day after the ${esc(etToLocal(mg.review_time_et || "12:00"))} position review</span></h3>${sw.note && sw.note_at ? `<div class="note">${esc(ago(sw.note_at))}: ${esc(sw.note)}</div>` : ""}
       ${swBusy}
       <button class="btn-sm" id="swapcheck" ${mg.swaps_running || mg.swaps_queued ? "disabled" : ""}>${mg.swaps_running ? "Comparing…" : mg.swaps_queued ? "Queued…" : "Ask Claude to compare now"}</button></div>
       ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
@@ -726,7 +728,7 @@ async function loadScorecard() {
         ` · vs ${esc(b.symbol)} (${pct(b.return)}): ${(b.difference >= 0 ? "+" : "") + (b.difference * 100).toFixed(1)} pts`).join("")}</div>` : ""}
       ${vs && vs.core ? `<div class="note">Split: ${esc(vs.core.symbol)} (idle cash) ${sign(vs.core.total)} · stock trades ${sign(vs.trading_pnl)}</div>` : ""}</div>
     ${vs && vs.ai_cost ? `<div class="tile"><div class="l">After AI costs</div><div class="v ${cls(vs.net_difference)}">${(vs.net_difference >= 0 ? "+" : "") + (vs.net_difference * 100).toFixed(1)} pts</div>
-      <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.complete ? "" : vs.ai_cost.since ? ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env` : " · <b>counting starts with the next AI call</b>"}</div></div>` : ""}
+      <div class="note">account ${pct(vs.net_return)} after ${money(vs.ai_cost.total)} of AI calls · this month ${money(vs.ai_cost.month)} · about ${money(vs.ai_cost.per_month_est)}/month at this rate${vs.ai_cost.budget ? ` · monthly cap ${money(vs.ai_cost.budget)}` : ""}${vs.ai_cost.jobs && Object.keys(vs.ai_cost.jobs).length ? `<br>This month by job: ${Object.entries(vs.ai_cost.jobs).map(([k, v]) => `${esc(k)} ${money(v)}`).join(" · ")}` : ""}${vs.ai_cost.complete ? "" : vs.ai_cost.since ? ` · <b>counts only since ${esc(vs.ai_cost.since)}</b>; add earlier spend as AI_COST_BEFORE in .env` : " · <b>counting starts with the next AI call</b>"}</div></div>` : ""}
     <div class="tile"><div class="l">Closed trades</div><div class="v">${st.count || 0}${st.count ? ` <span class="note">· ${(st.win_rate * 100).toFixed(0)}% wins</span>` : ""}</div>
       ${st.count ? `<div class="note">Realized ${sign(st.total_pnl)}${st.avg_r != null ? ` · avg ${st.avg_r >= 0 ? "+" : ""}${st.avg_r}R` : ""}</div>` : ""}</div></div>`;
   const tr = (j.trades || []).length ? `<h3>Closed trades</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Exit reason</th><th>Bought</th><th>Sold</th><th>Days</th><th>Buy</th><th>Sell</th><th>P&amp;L</th><th>R</th><th>Managed</th></tr></thead><tbody>` +
