@@ -259,6 +259,14 @@ const $ = (id) => document.getElementById(id);
 let planQueuedLocal = false, planClickAt = 0;
 const justNow = (t) => t && Date.now() - new Date(t) < 3 * 60000;
 // queued -> running -> done indicator for any AI job
+function missedNote() {
+  const st = (lastState && lastState.status) || {};
+  const m = st.armed_missed || [];
+  const sent = st.armed_sent || 0;
+  if (!m.length && !sent) return "";
+  const list = m.slice(-5).map((x) => `${esc(x.symbol)} ${esc(x.date.slice(5))} (low ${money(x.low)} vs limit ${money(x.limit)})`).join(", ");
+  return `<div class="note">Armed pullback orders: ${sent} sent to Alpaca · ${m.length} missed (the stock touched the limit but the order wasn't sent in time)${list ? ": " + list : ""}.</div>`;
+}
 function busy(queued, running, doneAt, verb, mins) {
   if (running) return `<span class="busy"><span class="spin"></span>Claude is ${verb} now (about ${mins})…</span>`;
   if (queued) return `<span class="busy"><span class="spin"></span>Queued: starting shortly (up to ~2 min)…</span>`;
@@ -608,8 +616,8 @@ async function loadPortfolio() {
     `</tbody></table></div>` : `<div class="note">No positions yet.</div>`;
   const pend = j.pending.length ? `<h3>Buy orders waiting to fill</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Shares</th><th>Limit</th><th>Stop</th><th>Target</th><th>Lasts</th><th>Status</th><th></th></tr></thead><tbody>` +
     j.pending.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${o.qty}${+o.filled_qty ? ` <span class="meta">(${o.filled_qty} filled)</span>` : ""}</td><td>${money(+o.limit_price)}</td>
-      <td>${ex(o.stop)}</td><td>${ex(o.target)}</td><td>${o.wait_until ? `Through ${esc(o.wait_until.slice(5))} (pullback)` : o.auto_cancel ? "Today" : "Until canceled"}</td><td>${o.armed ? `<span title="Held by Stock Scout; its cash stays in the core fund. Sent to Alpaca when the price comes within ${(lastState && lastState.status && lastState.status.arm_pct) || 2}% of the limit.">armed (not sent yet)</span>` : esc(o.status)}</td>
-      <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="buy order for ${esc(o.symbol)} (and its stop/target)">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` : "";
+      <td>${ex(o.stop)}</td><td>${ex(o.target)}</td><td>${o.wait_until ? `Through ${esc(o.wait_until.slice(5))} (pullback)` : o.auto_cancel ? "Today" : "Until canceled"}</td><td>${o.armed ? `<span title="Held by Stock Scout; its cash stays in the core fund. Sent to Alpaca when the price comes within ${(lastState && lastState.status && lastState.status.arm_pct) || 2}% of the limit.">${o.held ? "armed · held for Claude's morning review (fell well below the limit)" : "armed (not sent yet)"}</span>` : esc(o.status)}</td>
+      <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="buy order for ${esc(o.symbol)} (and its stop/target)">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` + missedNote() : missedNote();
   const other = j.other_orders.length ? `<h3>Other open orders</h3><div class="tablewrap"><table><thead><tr><th>Stock</th><th>Side</th><th>Type</th><th>Shares</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody>` +
     j.other_orders.map((o) => `<tr><td><b>${esc(o.symbol)}</b></td><td>${esc(o.side)}</td><td>${esc(o.type)}</td><td>${o.qty}</td><td>${money(+(o.limit_price || o.stop_price))}</td><td>${esc(o.status)}</td>
       <td><button class="btn-sm btn-danger" data-cancel="${esc(o.id)}" data-what="${esc(o.type)} ${esc(o.side)} order for ${esc(o.symbol)}">Cancel</button></td></tr>`).join("") + `</tbody></table></div>` : "";
@@ -649,6 +657,7 @@ async function loadPortfolio() {
           <span class="dots" title="Confidence ${ai.confidence}/5">${"●".repeat(ai.confidence)}${"○".repeat(5 - ai.confidence)}</span>
           ${ai.verdict === "swap" && !ai.candidate_reviewed ? ` <span class="msg-warn">⚠ ${esc(ai.swap_to)} hasn't had a news review; check it before buying.</span>` : ""}
           <div>${esc(ai.reason)}</div>
+          ${ai.auto ? `<div class="${ai.auto.startsWith("done") ? "msg-ok" : "msg-warn"}"><b>Automatic swap:</b> ${esc(ai.auto)}</div>` : ""}
           ${ai.holding_outlook ? `<div class="note"><b>${esc(c.symbol)}:</b> ${esc(ai.holding_outlook)}</div>` : ""}
           ${ai.best_alternative && ai.verdict !== "swap" ? `<div class="note"><b>Best alternative considered:</b> ${esc(ai.best_alternative)}</div>` : ""}
           ${ai.candidate_edge ? `<div class="note"><b>${esc(ai.swap_to)}:</b> ${esc(ai.candidate_edge)}</div>` : ""}
@@ -666,7 +675,7 @@ async function loadPortfolio() {
       ${sw.summary ? `<div class="note" style="margin:6px 0 4px">${esc(sw.summary)}</div>` : ""}
       <div class="note">Claude checks each holding against the top 10, the Top Pick and its 3 best same-industry stocks. Below: the holding and, only if Claude recommends a swap, the stock to swap into (⚠ = screen numbers only, not yet news-reviewed). Numbers stay live; the verdict updates each market day after the ${esc(etToLocal(mg.review_time_et || "15:00"))} position review, or on request.</div>
       ${sets || `<div class="note">${esc(j.compare_error || "Waiting for the first ranking.")}</div>`}
-      <div class="note" style="margin-top:6px">Nothing is sold or bought until you press Swap into and then place the buy.</div></div>`;
+      <div class="note" style="margin-top:6px">Swaps Claude recommends are carried out automatically (at most one a day, paper account): the holding is sold and the replacement bought with the Buy plan's rules, and you get an alert. If a rule would block the buy, nothing is sold. You can still swap by hand with Swap into.</div></div>`;
   }
   const al = j.alerts || {};
   const alHtml = al.enabled ? `<div class="alertline rowbtn"><span>📱 Phone alerts: in the <b>ntfy</b> app, subscribe to <code>${esc(al.topic)}</code>
@@ -674,7 +683,7 @@ async function loadPortfolio() {
       <button class="btn-sm" id="testalert">Send test alert</button></div>` : "";
   const zs = j.sizes && j.sizes.account;
   const riskHtml = zs ? `<div class="alertline">🛡️ At risk if every stop hits: <b class="${zs.open_risk_pct > zs.risk_limit_pct / 100 ? "down" : ""}">${money(zs.open_risk)}</b>
-      (${(zs.open_risk_pct * 100).toFixed(1)}% of the ${zs.risk_limit_pct}% limit)${zs.pending_cost ? ` · ${money(zs.pending_cost)} set aside for pending buys` : ""}
+      (${(zs.open_risk_pct * 100).toFixed(1)}% of the ${zs.risk_limit_pct}% limit)${zs.pending_cost ? ` · ${money(zs.pending_cost)} reserved for pending buys (armed ones stay invested in ${esc((j.core && j.core.symbol) || "SPY")} until sent)` : ""}
       · Sizing: ${j.sizes.settings.risk_pct}% risk per trade, max ${j.sizes.settings.max_position_pct}% in one stock, ${j.sizes.settings.cash_reserve_pct}% cash kept free
       ${zs.notes && zs.notes.length ? ` · <span class="msg-warn">${esc(zs.notes.join("; "))}</span>` : ""}</div>` : "";
   $("portfolio").innerHTML = tiles + alHtml + riskHtml + mgLine + pos + swHtml + pend + other + logs;
