@@ -124,13 +124,15 @@ def summary(start=None, today=None, d=None):
             "jobs": {JOB_NAMES.get(k, k): round(v, 4) for k, v in
                      sorted(((d.get("jobs") or {}).get(month) or {}).items(), key=lambda kv: -kv[1])},
             "budget": config.AI_BUDGET_MONTH,
+            "budget_used": round(month_spend(today), 2),
             "complete": bool(before) or not start or (since or "9999") <= start}
 
 
 def month_spend(today=None):
     today = today or dt.datetime.now(ET).date()
     month = today.strftime("%Y-%m")
-    return sum(v for k, v in (load().get("days") or {}).items() if k.startswith(month))
+    start = max(month + "-01", config.AI_BUDGET_FROM or "")
+    return sum(v for k, v in (load().get("days") or {}).items() if k.startswith(month) and k >= start)
 
 
 def over_budget(today=None):

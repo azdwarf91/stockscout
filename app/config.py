@@ -40,6 +40,9 @@ SCAN_MINUTES = _i("SCAN_MINUTES", 15)            # quant re-rank while market is
 AI_DAILY_ONLY = _s("AI_DAILY_ONLY", "true").lower() in ("1", "true", "yes")
 # Monthly AI spending cap in dollars (0 = none). Near it, only calls that can lead to a trade run.
 AI_BUDGET_MONTH = _f("AI_BUDGET_MONTH", 2.5)
+# The cap only counts spending from this date on (the cost cuts went live Dec 18, 2026; spending
+# before that would otherwise use up December's cap on day one).
+AI_BUDGET_FROM = os.environ.get("AI_BUDGET_FROM") or "2026-12-19"
 # The morning review only runs when it can decide something, but at least every this many market days.
 REVIEW_EVERY_DAYS = _i("REVIEW_EVERY_DAYS", 3)
 # Position review: a holding gets Claude's review only when something changed (moved this many ATRs
