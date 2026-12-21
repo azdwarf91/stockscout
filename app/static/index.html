@@ -248,8 +248,9 @@
 
   <footer>
     Prices are ~15 minutes delayed (full-market data). Rankings refresh every <span id="scanmin">15</span> minutes
-    while the market is open; AI write-ups every <span id="aimin">60</span> minutes; Claude reviews the Buy plan each market morning
-    and checks your positions in the afternoon (sooner if a holding drops sharply). Backtests show the math screen alone has not beaten the S&amp;P 500. This is a screening and research tool, not
+    while the market is open. To keep AI costs low, Claude writes the top 10 and reviews the Buy plan in the morning only on days
+    something can be decided, and reviews a holding in the afternoon only when something changed (sooner if it drops sharply);
+    stops, targets and watch levels are checked every 15 minutes regardless. Backtests show the math screen alone has not beaten the S&amp;P 500. This is a screening and research tool, not
     financial advice. Check the chart, news and your own risk before any trade.
   </footer>
 </div>
@@ -298,7 +299,7 @@ function renderStatus(st, s) {
   $("updated").textContent = `Ranked ${ago(st.last_scan)} · AI write-ups ${ago(st.last_ai)}` +
     (open ? "" : ` · Next open ${dfmt(st.next_open)}`);
   $("scanmin").textContent = st.scan_minutes || 15;
-  $("aimin").textContent = st.ai_minutes || 60;
+  if ($("aimin")) $("aimin").textContent = st.ai_minutes || 60;
   $("reanalyze").disabled = !st.ai_enabled || st.ai_running || st.ai_queued;
   $("reanalyze").textContent = st.ai_running ? "Analyzing…" : st.ai_queued ? "Queued…" : "Re-analyze now";
   scheduleFastPoll(anyBusy(st) || planQueuedLocal);
