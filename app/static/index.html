@@ -750,6 +750,7 @@ function trackHtml(t) {
   const anyDone = t.kinds.some((k) => k.done);
   const rows = t.kinds.filter((k) => k.total).map((k) => `<tr><td style="text-align:left">${esc(k.label)}</td>
     <td>${k.done}${k.open || k.waiting ? ` <span class="meta">+ ${k.open + k.waiting} running</span>` : ""}${k.expired ? ` <span class="meta">· ${k.expired} never filled</span>` : ""}</td>
+    <td>${k.sf_n ? `${sgnp(k.sf_vs_spy)} <span class="meta">· ${(k.sf_beat * 100).toFixed(0)}% ahead · ${k.sf_n} calls, ~${Math.round(k.sf_days)} days in</span>` : "–"}</td>
     <td>${sgnp(k.avg_ret)}</td><td>${sgnp(k.avg_vs_spy)}</td><td>${k.beat == null ? "–" : (k.beat * 100).toFixed(0) + "%"}</td>
     <td>${k.avg_r == null ? "–" : `<span class="${cls(k.avg_r)}">${k.avg_r >= 0 ? "+" : ""}${k.avg_r.toFixed(2)}R</span>`}</td></tr>`).join("");
   const gr = t.groups || [];
@@ -767,7 +768,7 @@ function trackHtml(t) {
   return `<h3>Claude's track record <span class="meta">since ${esc(t.since)}</span></h3>
     <div class="note" style="margin-bottom:6px">Every recommendation, bought or not, checked ${t.hold_days} trading days (about a month) later against the S&amp;P 500.
     The question: does BUY NOW beat SKIP and the plain math screen, and beat the S&amp;P? ${anyDone ? "" : "<b>First results arrive about a month after the first recommendation.</b>"} Updated after each close.</div>
-    <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${groups}${recent}`;
+    <div class="tablewrap"><table><thead><tr><th>Recommendation</th><th>Finished</th><th title="Calls still running, scored up to last night's close: an early look, not a result">So far vs S&amp;P (running)</th><th>Avg month</th><th>vs S&amp;P</th><th>Beat S&amp;P</th><th>Plan result</th></tr></thead><tbody>${rows}</tbody></table></div>${groups}${recent}`;
 }
 
 function swStale(at) {
