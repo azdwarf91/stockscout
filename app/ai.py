@@ -30,7 +30,8 @@ write-ups are paid per word).
 risks more than the account's per-trade limit (or costs more than its one-stock limit), so it can \
 never be bought here. Make at least 7 of your 10 picks stocks with fits_account true, as long as \
 that many are worth buying; do not pad the list with weak ones to reach 7. Judge them on the same \
-merits; being affordable is not a reason to like a stock.
+merits; being affordable is not a reason to like a stock. Don't mention affordability or any \
+field name (like fits_account) in the write-up; the page already says when a stock is too expensive.
 - Respect the market regime given with SPY: in "caution" be pickier and lower conviction; in \
 "downtrend" cap conviction at 3 and say in market_note that breakouts fail more often now.
 
