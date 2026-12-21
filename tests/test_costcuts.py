@@ -73,3 +73,14 @@ def test_position_review_triggers():
     assert "not reviewed" in exits.review_trigger(p, old, f, None, today=today)
     assert exits.review_trigger(p, old, f, None, today=today, lean=True) is None     # over budget: urgent only
     assert exits.review_trigger(dict(p, price=99.5), rec, f, None, today=today, lean=True)   # 3 ATR move still counts
+
+
+def test_track_record_so_far_for_running_calls():
+    from app import tracker
+    recs = [{"symbol": "A", "kind": "ai_top10", "date": "2026-12-10", "status": "open", "vs_spy": 0.02, "days": 6},
+            {"symbol": "B", "kind": "ai_top10", "date": "2026-12-10", "status": "open", "vs_spy": -0.01, "days": 6},
+            {"symbol": "C", "kind": "ai_top10", "date": "2026-12-21", "status": "open"},
+            {"symbol": "D", "kind": "skip", "date": "2026-12-10", "status": "open", "vs_spy": 0.05, "days": 6}]
+    k = {x["kind"]: x for x in tracker.summary(recs)["kinds"]}
+    assert k["ai_top10"]["sf_n"] == 2 and abs(k["ai_top10"]["sf_vs_spy"] - 0.005) < 1e-9 and k["ai_top10"]["sf_beat"] == 0.5
+    assert k["skip"]["sf_n"] == 1 and k["buy_now"]["sf_n"] == 0
