@@ -10,6 +10,9 @@ from tests.test_engine import make_engine  # noqa: E402
 def test_costs_by_job_and_budget(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(config, "AI_BUDGET_MONTH", 1.0)
+    monkeypatch.setattr(config, "AI_BUDGET_FROM", "2026-12-19")
+    with costs.job("plan_review"):
+        costs.add("claude-opus-5-5", {"input_tokens": 1000000, "output_tokens": 0}, today=dt.date(2026, 12, 15))
     day = dt.date(2026, 12, 21)
     use = {"input_tokens": 100000, "output_tokens": 10000}           # opus: 0.40 + 0.20
     with costs.job("plan_review"):
@@ -17,7 +20,8 @@ def test_costs_by_job_and_budget(monkeypatch, tmp_path):
     with costs.job("top10"):
         costs.add("claude-sonnet-5-5", {"input_tokens": 20000, "output_tokens": 3000}, today=day)
     s = costs.summary(today=day)
-    assert s["jobs"]["Morning Buy plan review"] == 0.6 and s["jobs"]["Top 10 write-ups"] == 0.07
+    assert s["jobs"]["Morning Buy plan review"] == 4.6     # job totals: whole month
+    assert s["budget_used"] == 0.67                         # the cap only counts Dec 19 on and s["jobs"]["Top 10 write-ups"] == 0.07
     assert not costs.over_budget(day)
     with costs.job("plan_review"):
         costs.add("claude-opus-5-5", use, today=day)
