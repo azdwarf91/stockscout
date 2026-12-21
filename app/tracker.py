@@ -189,7 +189,7 @@ def summary(recs=None):
                     "expired": sum(1 for r in rs if r["status"] == "expired"),
                     "avg_ret": _mean([r["ret"] for r in done]), "avg_vs_spy": _mean([r["vs_spy"] for r in done]),
                     "beat": (sum(1 for r in done if r["vs_spy"] > 0) / len(done)) if done else None,
-                    "avg_r": _mean(rr), "n_r": len(rr)})
+                    "avg_r": _mean(rr), "n_r": len(rr), **_so_far(rs)})
     first = min((r["date"] for r in recs), default=None)
     groups = breakdown(recs)
     recent = sorted((r for r in recs if r["kind"] in ("buy_now", "wait", "skip") and r["status"] != "expired"),
@@ -197,6 +197,15 @@ def summary(recs=None):
     return {"since": first, "kinds": out, "hold_days": HOLD, "groups": groups,
             "recent": [{k: r.get(k) for k in ("symbol", "kind", "date", "entry", "price", "ret", "vs_spy",
                                                 "status", "days", "r_mult", "headline")} for r in recent]}
+
+
+def _so_far(rs):
+    """Interim numbers for calls still running (scored each night up to today): an early look only,
+    since most have run a few days of the month they're judged on."""
+    run = [r for r in rs if r["status"] == "open" and r.get("vs_spy") is not None and (r.get("days") or 0) >= 1]
+    return {"sf_n": len(run), "sf_vs_spy": _mean([r["vs_spy"] for r in run]),
+            "sf_beat": (sum(1 for r in run if r["vs_spy"] > 0) / len(run)) if run else None,
+            "sf_days": _mean([r["days"] for r in run])}
 
 
 def _conv_band(c):
