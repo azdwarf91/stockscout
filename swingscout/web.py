@@ -110,7 +110,8 @@ def running():
 
 ABOUT = {"1": "Reason: an 8%+ up day on heavy volume in the past 60 trading days",
          "2": "Reason: a company announcement of raised guidance, a contract, an approval, or good trial results, or a new 5% investor, with no red flags",
-         "3": "Reason: executives or directors bought their own stock in the past 6 months"}
+         "3": "Reason: executives or directors bought their own stock in the past 6 months",
+         "4": "Reason: profitable, margins rising from a year ago, owners hold 30%+ of assets, and priced at 5 times sales or less"}
 VERDICT = {"pass": ("Passed", "up"), "fail": ("Failed", "down"), "few": ("Too few signals", "soft"),
            "none": ("No data", "soft")}
 
@@ -123,11 +124,15 @@ def scoreboard(b):
     base = b["base"]["all"]
     if not base["n"]:
         return "<p class=note>The backtest ran, but no stock fit the size and trading limits. Run Update everything again.</p>"
-    rates = [b["versions"][v]["all"].get("win", 0) for v in E.VERSIONS]
+    rates = [x["all"].get("win", 0) for x in b["versions"].values()]
     top = max(rates + [1.5 * base["win"], .1]) * 1.15
     o.append("<p class=soft>The bar shows how often a signal gained 50%% or more. The gold line is the pass mark: "
              "1.5 times the rate for ordinary stocks of similar size, which was %s.</p>" % pct(base["win"], False))
     for v, name in E.VERSIONS.items():
+        if v not in b["versions"]:
+            o.append("<section class=version><h3>%s</h3><p class=soft>%s</p><p>New. Press Run backtest to test it.</p></section>"
+                     % (name, ABOUT[v]))
+            continue
         x = b["versions"][v]; a = x["all"]; label, cls = VERDICT[x["verdict"]]
         o.append("<section class=version><div class=head><h3>%s</h3><span class='verdict %s'>%s</span></div><p class=soft>%s</p>"
                  % (name, cls, label, ABOUT[v]))
@@ -145,6 +150,7 @@ def scoreboard(b):
         rows = [("All years", a), ("Before " + b["split"], x["before"]), (b["split"] + " onward", x["after"]),
                 ("Market rising", x["market"]["up"]), ("Market falling", x["market"]["down"]),
                 ("Strong industry", x["industry"]["strong"]), ("Weak industry", x["industry"]["weak"])]
+        if v == "4": rows.append(("Same breakouts without Quality", b["rest"]["all"]))
         o += [stat_row(*r) for r in rows]
         o.append("</table></div><div class=wide><table><tr><th>When to sell<th>Typical<th>Average<th>Worst 10%</tr>")
         for k, t in (("ret", "Hold 6 months"), ("trail", "25% below its peak"), ("fail", "Breakout fails by 7%")):
@@ -157,8 +163,9 @@ def scoreboard(b):
              stat_row("Any breakout", b["breakout"]["all"]) + "</table></div>")
     L = b["list"]
     o.append("<p class=soft>To pass, a version needs 30+ signals, a hit rate 1.5 times ordinary stocks, and a better average "
-             "than the index, both before and after %s. These rules were set before any results. Even so, the best of three can "
-             "win by luck, so watch the track record too. Only %s of %s delisted names could be matched, so results may look better "
+             "than the index, both before and after %s. Quality must also "
+             "fall 30%% no more often than ordinary stocks. Each version's rules were set before its results. Even so, the best of "
+             "four can win by luck, so watch the track record too. Only %s of %s delisted names could be matched, so results may look better "
              "than reality.</p><p><a href=/signals.csv>Download every past signal</a></p>"
              % (b["split"], format(L.get("dead_matched", 0), ","), format(L.get("dead_total", 0), ",")))
     return "".join(o)
@@ -186,6 +193,11 @@ def stock(r, hit):
         o.append("<li>%d insider%s bought $%s in 6 months%s</li>" % (i["people"], "" if i["people"] == 1 else "s",
                  format(round(i["total"]), ","), "" if i["buying"] else " (one director alone does not count)"
                  if i["people"] == 1 and i["total"] >= E.R["insider_solo"] else " (too little to count)"))
+    z = r.get("quality")
+    if z:
+        o.append("<li>%s: margin %s against %s a year ago, priced at %.1f times sales</li>" % (
+            "Passes Quality" if z["ok"] else "Misses Quality on " + e(", ".join(z["missing"])),
+            pct(z["margin"], False), pct(z["before"], False), z["ps"]))
     if r.get("strong") is not None:
         o.append("<li>Its industry is %s the S&amp;P 500%s</li>" % ("beating" if r["strong"] else "trailing",
                  " (%s)" % e(r["ind"]) if r["ind"] else ""))

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Swing Scout engine: three ways of looking for stocks with signs of a 50%+ move.
+"""Swing Scout engine: four ways of looking for stocks with signs of a 50%+ move.
 
 Version 1 Numbers   reason = big up day on heavy volume
 Version 2 News      reason = a company announcement filed with the SEC or a new 5% investor, and no red flags
 Version 3 Insiders  reason = executives or directors buying their own stock
-All three also need: sales growth speeding up, a breakout, strength, and safety.
+Version 4 Quality   reason = profitable, margins rising, solid balance sheet, fair price for its sales
+All four also need: sales growth speeding up, a breakout, strength, and safety.
 
 It only reads data. It contains no code that can place an order.
 Commands: setup | full | backtest | scan | nightly      (Python 3.9+, nothing to install)
@@ -19,7 +20,7 @@ HOME = os.environ.get("SWING_HOME", os.path.expanduser("~/swing_scout_data"))
 CONFIG, DB = os.path.join(HOME, "config.json"), os.path.join(HOME, "data.db")
 LOCK, SIGNALS = os.path.join(HOME, "job.lock"), os.path.join(HOME, "backtest_signals.csv")
 START = "2016-01-01"
-VERSIONS = {"1": "Numbers", "2": "News", "3": "Insiders"}
+VERSIONS = {"1": "Numbers", "2": "News", "3": "Insiders", "4": "Quality"}
 
 # ---- The rules. Chosen before seeing any results; avoid tuning them to fit. ----
 R = dict(
@@ -35,6 +36,7 @@ R = dict(
     hold=126, cooldown=60,         # about 6 months; no repeat alert for 60 days
     news_days=90, trouble_days=30, # how far back news and red flags count (calendar days)
     insider_days=180, insider_total=100e3, insider_solo=250e3,
+    min_equity=0.30, max_ps=5.0,   # Quality: owners' share of assets; company value / yearly sales
     trail=0.25, fail=0.07,         # exits: 25% off the peak; 7% below the breakout level
     win=0.50, loss=-0.30, cost=0.005,  # round-trip trading cost
 )
@@ -126,6 +128,7 @@ def db():
       create table if not exists facts(cik int primary key, fetched int, data blob);
       create table if not exists subs(cik int primary key, fetched int, data blob);
       create table if not exists news(symbol text, day int, data blob, primary key(symbol, day));
+      create table if not exists quality(cik int primary key, fetched int, data blob);
       create table if not exists release(acc text primary key, data blob);
       create table if not exists insider(acc text, cik int, filed int, owner text, role text, value real);
       create index if not exists insider_cik on insider(cik, filed);
@@ -669,12 +672,72 @@ def context(c, cfg, sym, cik, d, live=False):
         top=[[o, titles[o], v] for o, v in sorted(people.items(), key=lambda z: -z[1])[:3]]))
 
 
-def matches(jump, ctx):
+# ---------------------------------------------------------------- quality
+# Rules and pass mark fixed on 2026-12-22, before any Quality result had been seen.
+def store_quality(c, cfg, k):
+    """Extra financial series, kept apart so the other versions' data never changes."""
+    raw = sec("https://data.sec.gov/api/xbrl/companyfacts/CIK%010d.json" % k, cfg)
+    out = {}
+    try:
+        js = json.loads(raw) if raw else {}
+        g, base = js.get("facts", {}).get("us-gaap", {}), digest(js)
+        def first(kind, *tags):
+            got = {}
+            for tag in tags:            # earlier names win; later ones only fill gaps
+                it = [x for x in g.get(tag, {}).get("units", {}).get("USD", [])
+                      if x.get("filed") and x.get("val") is not None]
+                for e, z in kind(it).items():
+                    got.setdefault(e, z)
+            return sorted([z[0], e, z[1]] for e, z in got.items())
+        out = dict(rev=base["rev"], ocf=base["ocf"], oi=first(quarters, "OperatingIncomeLoss"),
+                   ni=first(quarters, "NetIncomeLoss", "ProfitLoss"), assets=first(instants, "Assets"),
+                   eq=first(instants, "StockholdersEquity",
+                            "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"))
+    except (ValueError, KeyError, TypeError):
+        pass
+    c.execute("insert or replace into quality values(?,?,?)", (k, today(), pack(out)))
+
+
+def judge_quality(q, d, cap):
+    """The four Quality tests, from reports filed before day d. None = the numbers are not available."""
+    known = lambda k: {e: v for f, e, v in q.get(k) or [] if f < d}
+    rev, ni, ocf, assets, eq = (known(k) for k in ("rev", "ni", "ocf", "assets", "eq"))
+    profit = known("oi") or ni          # some companies report no operating income line
+    def year(x):
+        ends = sorted(x)[-4:]
+        return sum(x[e] for e in ends) if len(ends) == 4 and 255 <= ends[-1] - ends[0] <= 290 else None
+    sales, earned = year(rev), year(ni)
+    if not sales or sales <= 0 or earned is None or not ocf:
+        return None
+    now = max(rev)
+    ago = [e for e in rev if abs(now - e - 365) <= 12]
+    bal = sorted(set(assets) & set(eq))
+    if not ago or now not in profit or ago[0] not in profit or not bal or rev[now] <= 0 or rev[ago[0]] <= 0 \
+            or assets[bal[-1]] <= 0 or d - now > 220 or d - bal[-1] > 220:
+        return None
+    m1, m0 = profit[now] / rev[now], profit[ago[0]] / rev[ago[0]]
+    own, ps = eq[bal[-1]] / assets[bal[-1]], cap / sales
+    tests = {"profits": earned > 0 and ocf[max(ocf)] > 0, "rising margins": m1 > m0,
+             "balance sheet": own >= R["min_equity"], "price": ps <= R["max_ps"]}
+    return dict(ok=all(tests.values()), missing=[k for k, v in tests.items() if not v],
+                margin=m1, before=m0, own=own, ps=ps)
+
+
+def quality_for(c, cfg, cik, d, cap, live=False):
+    r = c.execute("select data, fetched from quality where cik=?", (cik,)).fetchone()
+    if not r or live and r[1] < today():
+        store_quality(c, cfg, cik)
+        r = c.execute("select data from quality where cik=?", (cik,)).fetchone()
+    return judge_quality(unpack(r[0]), d, cap)
+
+
+def matches(jump, ctx, quality):
     """Which versions' reason is present?"""
     out = []
     if jump: out.append("1")
     if ctx["good"] and not ctx["bad"]: out.append("2")
     if ctx["insiders"]["buying"]: out.append("3")
+    if quality and quality["ok"]: out.append("4")
     return out
 
 
@@ -907,11 +970,13 @@ def exit_stats(x, k):
     return dict(n=len(v), average=st.mean(v), typical=st.median(v), bad=v[len(v) // 10]) if v else dict(n=0)
 
 
-def verdict(full, base, cut):
+def verdict(full, base, cut, fewer_losers=False):
+    """fewer_losers: Quality must also drop 30%+ no more often than ordinary stocks."""
     f, b = ([summary(r for r in x if (r["d"] < cut) == early) for early in (True, False)] for x in (full, base))
     if any(x["n"] < 30 for x in f) or not all(x["n"] for x in b):
         return "few"
-    return "pass" if all(x["win"] >= 1.5 * y["win"] and x["ex"] > 0 for x, y in zip(f, b)) else "fail"
+    return "pass" if all(x["win"] >= 1.5 * y["win"] and x["ex"] > 0
+                         and (not fewer_losers or x["loss"] <= y["loss"]) for x, y in zip(f, b)) else "fail"
 
 
 def backtest(c, cfg):
@@ -938,18 +1003,25 @@ def backtest(c, cfg):
                                  jump=ck["jump"], cap=info["cap"], growth=info["growth"], o=o))
         used += seen
     full, pending, free = {v: [] for v in VERSIONS}, collections.Counter(), {}
+    rest, rest_free = Results(), {}     # the same breakouts, without Quality
     insiders_ok = len(get(c, "insider_q", [])) >= 0.9 * 4 * (dt.date.today().year - 2016)
     for i, x in enumerate(cand):
-        step(c, "Backtest: reading news and filings for signal %d of %d" % (i + 1, len(cand)), False)
+        step(c, "Backtest: reading company reports for signal %d of %d" % (i + 1, len(cand)), False)
         ctx = context(c, cfg, x["sym"], x["cik"], x["d"])
         if i % 20 == 0: c.commit()
-        for v in matches(x["jump"], ctx):
+        ql = quality_for(c, cfg, x["cik"], x["d"], x["cap"])
+        if not (ql and ql["ok"]) and x["o"] and x["t"] >= rest_free.get(x["sym"], -1):
+            rest_free[x["sym"]] = x["t"] + R["cooldown"]
+            rest.append(x["o"])
+        for v in matches(x["jump"], ctx, ql):
             if x["t"] < free.get((v, x["sym"]), -1):
                 continue
             free[v, x["sym"]] = x["t"] + R["cooldown"]
             if x["o"]:
                 why = {"1": "Big up day", "2": ctx["good"][0][0] if ctx["good"] else "",
-                       "3": "%d insiders, $%.0fk" % (ctx["insiders"]["people"], ctx["insiders"]["total"] / 1e3)}[v]
+                       "3": "%d insiders, $%.0fk" % (ctx["insiders"]["people"], ctx["insiders"]["total"] / 1e3),
+                       "4": "Margin %.0f%% from %.0f%%, %.1fx sales" % (100 * ql["margin"], 100 * ql["before"], ql["ps"])
+                       if ql else ""}[v]
                 full[v].append(dict(x["o"], sym=x["sym"], name=x["name"], price=x["price"], cap=x["cap"], why=why,
                                     growth=x["growth"], up=up.get(x["d"]), ind=groups.strong(x["sic"], x["d"])))
             else:
@@ -958,11 +1030,11 @@ def backtest(c, cfg):
     cut = day(SPLIT_DATE)
     spans = {"all": lambda r: True, "before": lambda r: r["d"] < cut, "after": lambda r: r["d"] >= cut}
     by = lambda x: {k: summary(r for r in x if f(r)) for k, f in spans.items()}
-    res = dict(when=time.time(), through=last_day, companies=used, base=by(base), breakout=by(brk),
+    res = dict(when=time.time(), through=last_day, companies=used, base=by(base), breakout=by(brk), rest=by(rest),
                list=get(c, "list", {}), split=SPLIT_DATE[:4], candidates=len(cand), versions={})
     for v, x in full.items():
         res["versions"][v] = dict(
-            by(x), pending=pending[v], verdict="none" if v == "3" and not insiders_ok else verdict(x, base, cut),
+            by(x), pending=pending[v], verdict="none" if v == "3" and not insiders_ok else verdict(x, base, cut, v == "4"),
             exits={k: exit_stats(x, k) for k in ("ret", "trail", "fail")},
             market={k: summary([r for r in x if r["up"] is w]) for k, w in (("up", True), ("down", False))},
             industry={k: summary([r for r in x if r["ind"] is w]) for k, w in (("strong", True), ("weak", False))})
@@ -1026,7 +1098,8 @@ def scan(c, cfg):
         step(c, "Scan: reading news and insider filings %d of %d" % (i + 1, len(hits + watch)), False)
         ctx = context(c, cfg, r["sym"], r["cik"], last_day, live=True)
         news_ok &= ctx["news_ok"]
-        r.update(versions=matches(r["jump"], ctx), good=ctx["good"][:3], bad=ctx["bad"][:3], headlines=ctx["headlines"], insiders=ctx["insiders"],
+        ql = quality_for(c, cfg, r["cik"], last_day, r["cap"], live=True)
+        r.update(versions=matches(r["jump"], ctx, ql), quality=ql, good=ctx["good"][:3], bad=ctx["bad"][:3], headlines=ctx["headlines"], insiders=ctx["insiders"],
                  strong=groups.strong(r["sic"], last_day), short=short_interest(r["sym"]))
     found = sorted((r for r in hits if r["versions"]), key=lambda r: (-len(r["versions"]), -r["day"]))
     for r in found:
