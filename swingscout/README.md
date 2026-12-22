@@ -6,7 +6,7 @@ It is separate from Stock Scout and contains no code that can place an order.
 | Version | Its reason to expect a move |
 |---|---|
 | Numbers | An 8%+ up day on heavy volume in the past 60 trading days |
-| News | Raised guidance, a beat, a contract, an approval, or a large new investor, with no red flags |
+| News | A company announcement (SEC 8-K) of raised guidance, a contract, an approval, or good trial results, or a new 5% investor, with no red flags |
 | Insiders | Executives or directors buying their own stock in the past 6 months |
 
 All three also need sales growth of 15%+ that is speeding up, a new 52-week high on strong volume,
@@ -36,7 +36,8 @@ Alpaca (prices, news), SEC EDGAR (financials, filings, insider trades), FINRA (s
 ## Known limits
 
 - Some delisted companies cannot be matched to their filings, so the backtest may look better than reality.
-- News is sorted by keywords and will misread some headlines.
+- Announcements are sorted by keywords, and some will be misread.
+- Alpaca's free news has no history, so its headlines are shown but never create a match.
 - Testing three versions raises the odds that one looks good by luck. Trust the track record more over time.
 - The pass mark was set before any results. Do not loosen the rules to get a pass.
 

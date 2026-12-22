@@ -22,29 +22,21 @@ for v, name in E.VERSIONS.items():
         if e["n"]: print("  exit %-6s typical %s average %s worst-tenth %s" % (k, p(e["typical"]), p(e["average"]), p(e["bad"])))
 print("candidates", b["candidates"], "insider quarters", len(E.get(c, "insider_q", [])))
 
-year, bad, sample = collections.defaultdict(collections.Counter), collections.Counter(), {}
-last = c.execute("select max(day) from news").fetchone()[0]
-for sym, d, data in c.execute("select symbol, day, data from news where day < ?", (last or 0,)):
-    y, rows = E.iso(d)[:4], E.unpack(data)
-    n = year[y]
-    n["signals"] += 1; n["headlines"] += len(rows); n["none"] += not rows
-    good = [h for _, h, _ in rows if not E.NOT_GOOD.search(h) and any(r.search(h) for _, r in E.GOOD)]
-    labels = {l for nd, h, _ in rows if not E.LAWYERS.search(h) for l, r in E.BAD if r.search(h)}
-    n["good"] += bool(good); n["flagged"] += bool(labels); bad.update(labels)
-    if rows and not good: sample[y] = [sym] + [h[:95] for _, h, _ in rows[:3]]
-print("\nNEWS BY YEAR  signals, no-headlines, headlines, with-reason, red-flagged")
-for y in sorted(year): print(y, *(year[y][k] for k in ("signals", "none", "headlines", "good", "flagged")))
-print("red flags", dict(bad))
-for y in sorted(sample): print(y, *sample[y], sep=" | ")
+import csv
+if os.path.exists(E.SIGNALS):
+    n = collections.Counter()
+    with open(E.SIGNALS, newline="") as f:
+        for r in csv.DictReader(f): n[r["version"], r["signal_date"][:4]] += 1
+    print("\nSIGNALS BY YEAR")
+    for v in E.VERSIONS.values(): print(v, *("%s:%d" % (y, k) for (w, y), k in sorted(n.items()) if w == v))
 
-print("\nLIVE TEST (all articles, before any filtering)")
-for sym, a, z in (("ETSY", "2017-05-01", "2017-08-10"), ("ENPH", "2019-05-01", "2019-08-10"), ("CROX", "2021-05-01", "2021-08-10"),
-                  ("CELH", "2024-01-15", "2024-03-15"), ("ATEN", "2026-10-15", "2026-12-15")):
-    try:
-        r = E.alpaca("https://data.alpaca.markets/v1beta1/news", E.config(), symbols=sym, limit=50, sort="desc",
-                     start=a + "T00:00:00Z", end=z + "T23:59:59Z", include_content="false")
-        n = r.get("news") or []
-        print(sym, a[:4], "articles", len(n), "with 3 or fewer stocks", sum(len(x.get("symbols") or []) <= 3 for x in n),
-              "more pages", bool(r.get("next_page_token")), "|", " | ".join((x.get("headline") or "")[:80] for x in n[:2]))
-    except Exception as e:
-        print(sym, a[:4], type(e).__name__, str(e)[:120])
+seen, reason, sample = 0, collections.Counter(), collections.defaultdict(list)
+for acc, data in c.execute("select acc, data from release order by substr(acc, -6)"):
+    seen += 1
+    for label, text in E.unpack(data):
+        reason[label] += 1
+        if len(sample[label]) < 6: sample[label].append("%s  %s" % (acc, text[:170]))
+print("\nANNOUNCEMENTS READ", seen, dict(reason))
+for label, x in sample.items():
+    print(label)
+    for t in x: print("   ", t)

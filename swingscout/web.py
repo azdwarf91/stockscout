@@ -109,7 +109,7 @@ def running():
 
 
 ABOUT = {"1": "Reason: an 8%+ up day on heavy volume in the past 60 trading days",
-         "2": "Reason: raised guidance, a beat, a contract, an approval, or a large new investor, with no red flags",
+         "2": "Reason: a company announcement of raised guidance, a contract, an approval, or good trial results, or a new 5% investor, with no red flags",
          "3": "Reason: executives or directors bought their own stock in the past 6 months"}
 VERDICT = {"pass": ("Passed", "up"), "fail": ("Failed", "down"), "few": ("Too few signals", "soft"),
            "none": ("No data", "soft")}
@@ -191,6 +191,7 @@ def stock(r, hit):
                  " (%s)" % e(r["ind"]) if r["ind"] else ""))
     if r.get("short") and r["short"].get("days"):
         o.append("<li>Short sellers would need about %.1f days of trading to exit (%s)</li>" % (float(r["short"]["days"]), e(r["short"]["date"])))
+    for g in r.get("headlines", []): o.append("<li class=soft>Recent headline, %s: %s</li>" % (date(g[1]), link(g[3], g[2])))
     for g in r["bad"]: o.append("<li class=down>Red flag: %s, %s: %s</li>" % (e(g[0]), date(g[1]), link(g[3], g[2])))
     return "".join(o) + "</ul></div>"
 
@@ -203,7 +204,7 @@ def scan_part(s):
     if s.get("market") is False:
         o.append("<p class=note>The S&amp;P 500 is below its 200-day average. Check how each version did under Market falling.</p>")
     if not s["news_ok"]:
-        o.append("<p class='note bad'>Alpaca did not allow news downloads with these keys, so the News version is off.</p>")
+        o.append("<p class='note bad'>Alpaca did not allow news downloads with these keys, so headlines are missing. Company announcements still work.</p>")
     o += [stock(r, True) for r in s["found"]] or ["<p>No matches right now. That is normal: all the signs rarely line up.</p>"]
     if s["other"]:
         o.append("<p class=soft>%d more broke out without a reason from any version, so they are not listed.</p>" % s["other"])
@@ -248,8 +249,8 @@ def home(form):
                  " disabled" if busy or k != "full" and not b else "", t))
     o.append("</form><p class=soft>A scan also runs on its own every weekday evening. This site cannot place orders.</p>"
              "<h2 id=score>Scoreboard</h2>" + scoreboard(b) + scan_part(s) +
-             "<p class=soft style='margin:44px 0'>These are leads to research, not buy signals or financial advice. News is sorted "
-             "by keywords, so read the headline yourself.</p></main>")
+             "<p class=soft style='margin:44px 0'>These are leads to research, not buy signals or financial advice. Announcements are "
+             "sorted by keywords, so read them yourself.</p></main>")
     return shell("".join(o), busy)
 
 

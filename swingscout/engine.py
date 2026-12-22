@@ -2,14 +2,14 @@
 """Swing Scout engine: three ways of looking for stocks with signs of a 50%+ move.
 
 Version 1 Numbers   reason = big up day on heavy volume
-Version 2 News      reason = real company news or an activist stake, and no red flags
+Version 2 News      reason = a company announcement filed with the SEC or a new 5% investor, and no red flags
 Version 3 Insiders  reason = executives or directors buying their own stock
 All three also need: sales growth speeding up, a breakout, strength, and safety.
 
 It only reads data. It contains no code that can place an order.
 Commands: setup | full | backtest | scan | nightly      (Python 3.9+, nothing to install)
 """
-import array, bisect, collections, csv, datetime as dt, fcntl, getpass, gzip, io, json, os
+import array, bisect, collections, csv, datetime as dt, fcntl, getpass, gzip, html, io, json, os
 import re, shutil, sqlite3, statistics as st, sys, time, zipfile
 import http.client as http_client
 import urllib.error, urllib.parse, urllib.request, zlib
@@ -60,7 +60,7 @@ def market_day():
 # ---------------------------------------------------------------- downloads
 _last = {}
 
-def http(url, headers, gap, key, tries=6, data=None, to=None):
+def http(url, headers, gap, key, tries=6, data=None, to=None, limit=None):
     """GET with pacing, gzip and retries. Returns bytes, or None for a 404.
     With `to`, saves straight to that file so large downloads use almost no memory."""
     for n in range(tries):
@@ -76,6 +76,9 @@ def http(url, headers, gap, key, tries=6, data=None, to=None):
                     with open(to, "wb") as f:
                         shutil.copyfileobj(src, f, 1 << 16)
                     return b""
+                if limit:                   # only the start of a large file
+                    src = gzip.GzipFile(fileobj=r) if r.headers.get("Content-Encoding") == "gzip" else r
+                    return src.read(limit)
                 raw = r.read()
                 return gzip.decompress(raw) if r.headers.get("Content-Encoding") == "gzip" else raw
         except urllib.error.HTTPError as e:
@@ -109,8 +112,8 @@ def alpaca(url, cfg, **q):
     return json.loads(http(url + "?" + urllib.parse.urlencode(q), h, 0.6, "alpaca"))
 
 
-def sec(url, cfg, tries=6, to=None):
-    return http(url, {"User-Agent": "SwingScout personal research " + cfg["email"]}, 0.15, "sec", tries, to=to)
+def sec(url, cfg, tries=6, to=None, limit=None):
+    return http(url, {"User-Agent": "SwingScout personal research " + cfg["email"]}, 0.15, "sec", tries, to=to, limit=limit)
 
 
 def db():
@@ -123,6 +126,7 @@ def db():
       create table if not exists facts(cik int primary key, fetched int, data blob);
       create table if not exists subs(cik int primary key, fetched int, data blob);
       create table if not exists news(symbol text, day int, data blob, primary key(symbol, day));
+      create table if not exists release(acc text primary key, data blob);
       create table if not exists insider(acc text, cik int, filed int, owner text, role text, value real);
       create index if not exists insider_cik on insider(cik, filed);
       create table if not exists seen4(acc text primary key);
@@ -379,7 +383,8 @@ def store_facts(c, cfg, k):
     c.execute("insert or replace into facts values(?,?,?)", (k, today(), pack(data)))
 
 
-FORMS = {"8-K", "424B5", "SC 13D", "SCHEDULE 13D"}
+DEAL_FORMS = {"PREM14A", "DEFM14A", "SC TO-T", "SC 14D9"}      # merger votes and tender offers
+FORMS = {"8-K", "424B5", "SC 13D", "SCHEDULE 13D"} | DEAL_FORMS
 
 def events(f, since4):
     """[filed, form, items, accession, document] for the filing types the rules use."""
@@ -393,12 +398,12 @@ def events(f, since4):
 
 def store_subs(c, cfg, k):
     raw = sec("https://data.sec.gov/submissions/CIK%010d.json" % k, cfg)
-    data = dict(sic="", ind="", ev=[], more=[])
+    data = dict(v=2, sic="", ind="", ev=[], more=[])
     if raw:
         try:
             js = json.loads(raw)
             f = js["filings"]
-            data = dict(sic=js.get("sic") or "", ind=js.get("sicDescription") or "",
+            data = dict(v=2, sic=js.get("sic") or "", ind=js.get("sicDescription") or "",
                         ev=events(f["recent"], today() - R["insider_days"] - 10),
                         more=[[x["name"], day(x["filingFrom"]), day(x["filingTo"])] for x in f.get("files", [])])
         except (ValueError, KeyError, TypeError):
@@ -508,7 +513,6 @@ def live_form4(c, cfg, cik, ev):
 # ---------------------------------------------------------------- news
 GOOD = [
     ("Raised guidance", re.compile(r"\b(rais|boost|lift|hik|increas)\w*\b.*\b(guidance|outlook|forecast)\b", re.I)),
-    ("Beat estimates", re.compile(r"\bEPS\b.*\bbeats?\b.*\b(sales|revenue)\b.*\bbeats?\b", re.I)),
     ("Contract win", re.compile(r"\b(wins?|won|awarded|secures?|lands?|receives?|signs?)\b.*\b(contract|order|purchase order|supply agreement)s?\b", re.I)),
     ("Regulatory approval", re.compile(r"\b(FDA|EMA|European Commission)\b.*\b(approv|clear|grants?)\w*|\b(approv|clearance)\w*\b.*\bFDA\b", re.I)),
     ("Positive trial", re.compile(r"\b(phase|trial|study)\b.*\b(met|meets|positive|successful)\b.*", re.I)),
@@ -546,6 +550,53 @@ def news_for(c, cfg, sym, d, live):
     return out
 
 
+ANNOUNCE = {"1.01", "2.02", "7.01", "8.01"}     # 8-K sections that carry press releases
+RAISED = re.compile(r"\b(rais(es|ed|ing)|lift(s|ed|ing)|boost(s|ed|ing)|increas(es|ing)|increased (its|our|the|full|fiscal|annual|20\d\d))\b[^.]{0,90}\b(guidance|outlook)\b|"
+                    r"\b(guidance|outlook)\b[^.]{0,25}\b(raised|increased)\b", re.I)
+NOT_RAISED = re.compile(r"\b(lower\w*|reduc\w*|withdr\w*|suspend\w*|decreas\w*|cut|cuts|cutting|offset|previously (raised|increased)|"
+                        r"dividend|expenses?|capital expenditures?|capex)\b", re.I)
+
+
+def read_release(raw):
+    """[[label, sentence]] of good news found in the press release attached to an 8-K."""
+    text = ""
+    for part in raw.decode("utf-8", "replace").split("<DOCUMENT>")[1:]:
+        if re.match(r"\s*<TYPE>EX-99", part):
+            body = part.partition("<TEXT>")[2]
+            body = re.sub(r"(?is)<(script|style|head|title)\b.*?</\1>", " ", body)
+            body = re.sub(r"(?i)</(p|div|tr|li|h\d)>|<br[^>]*>", "\n", body)
+            text = html.unescape(re.sub(r"(?s)<[^>]*>", " ", body)).replace("\xa0", " ")
+            break
+    lines = [" ".join(x.split()) for x in text.split("\n")]
+    lines = [x for x in lines if len(x) > 12]
+    out = {}
+    # The headline can wrap over a few lines; other kinds of news must be in the headline itself.
+    top = " ".join(lines[:6])[:500]
+    if not NOT_GOOD.search(top):
+        for label, rx in GOOD[1:]:
+            m = rx.search(top)
+            if m: out.setdefault(label, top[max(0, m.start() - 40):m.end() + 60].strip())
+    size = 0
+    for x in lines:
+        size += len(x)
+        if size > 9000:             # past the summary and into tables and legal text
+            break
+        for sent in re.split(r"(?<=[.;!?])\s+(?=[A-Z])", x):
+            if RAISED.search(sent) and not NOT_RAISED.search(sent):
+                out.setdefault("Raised guidance", sent[:200])
+    return [[k, v] for k, v in out.items()]
+
+
+def release_for(c, cfg, cik, acc):
+    r = c.execute("select data from release where acc=?", (acc,)).fetchone()
+    if r:
+        return unpack(r[0])
+    raw = sec("https://www.sec.gov/Archives/edgar/data/%d/%s/%s.txt" % (cik, acc.replace("-", ""), acc), cfg, limit=700_000)
+    out = read_release(raw or b"")
+    c.execute("insert or replace into release values(?,?)", (acc, pack(out)))
+    return out
+
+
 def ensure_events(c, cfg, cik, d):
     """The company's filing events, reaching back far enough to cover day d."""
     r = c.execute("select data, fetched from subs where cik=?", (cik,)).fetchone()
@@ -553,6 +604,10 @@ def ensure_events(c, cfg, cik, d):
         store_subs(c, cfg, cik)
         r = c.execute("select data, fetched from subs where cik=?", (cik,)).fetchone()
     s = unpack(r[0])
+    if s.get("v") != 2:             # saved before merger filings were tracked
+        store_subs(c, cfg, cik)
+        r = c.execute("select data, fetched from subs where cik=?", (cik,)).fetchone()
+        s = unpack(r[0])
     need = [m for m in s["more"] if m[1] <= d and m[2] >= d - R["news_days"]]
     if need:
         for m in need:
@@ -574,26 +629,30 @@ def context(c, cfg, sym, cik, d, live=False):
         link = "https://www.sec.gov/Archives/edgar/data/%d/%s/%s" % (cik, acc.replace("-", ""), doc) if doc else page
         if form in ("SC 13D", "SCHEDULE 13D"):
             good.append(["Large investor stake", filed, "An investor disclosed a stake above 5%", link])
+        if form in DEAL_FORMS:
+            bad.append(["Being bought out", filed, "Merger or tender offer papers filed", link])
+        if form == "8-K" and ANNOUNCE & {x.strip() for x in items.split(",")}:
+            good += [[label, filed, text, link] for label, text in release_for(c, cfg, cik, acc)]
         if filed >= d - R["trouble_days"]:
             if form == "424B5":
                 bad.append(["Share offering", filed, "Prospectus filed to sell securities", link])
             for it in items.split(","):
                 if it.strip() in BAD_ITEMS:
                     bad.append([BAD_ITEMS[it.strip()], filed, "Reported in an SEC 8-K filing", link])
-    news_ok = True
-    try:
-        for nd, head, url in news_for(c, cfg, sym, d, live):
-            if LAWYERS.search(head) or nd > d:
-                continue
-            for label, rx in BAD:
-                if rx.search(head) and nd >= d - (R["news_days"] if label == "Being bought out" else R["trouble_days"]):
-                    bad.append([label, nd, head, url])
-            if not NOT_GOOD.search(head):
-                for label, rx in GOOD:
-                    if rx.search(head):
-                        good.append([label, nd, head, url]); break
-    except Refused:
-        news_ok = False
+    # Alpaca's free news has no history, so headlines never create a match: the backtest could not
+    # have seen them. They are shown for today's stocks, and a red flag in one still counts.
+    news_ok, headlines = True, []
+    if live:
+        try:
+            for nd, head, url in news_for(c, cfg, sym, d, live):
+                if LAWYERS.search(head) or nd > d:
+                    continue
+                headlines.append(["Headline", nd, head, url])
+                for label, rx in BAD:
+                    if rx.search(head) and nd >= d - (R["news_days"] if label == "Being bought out" else R["trouble_days"]):
+                        bad.append([label, nd, head, url])
+        except Refused:
+            news_ok = False
     if live:
         live_form4(c, cfg, cik, s["ev"])
     people = collections.defaultdict(float); titles = {}
@@ -605,7 +664,7 @@ def context(c, cfg, sym, cik, d, live=False):
              any(v >= R["insider_solo"] and titles[o] != "Director" for o, v in people.items())
     # The same event often arrives twice; show it once.
     newest = lambda x: sorted({tuple(z[:3]): z for z in x}.values(), key=lambda z: -z[1])
-    return dict(good=newest(good), bad=newest(bad), news_ok=news_ok, insiders=dict(
+    return dict(good=newest(good), bad=newest(bad), news_ok=news_ok, headlines=newest(headlines)[:2], insiders=dict(
         buying=buying, people=len(people), total=total,
         top=[[o, titles[o], v] for o, v in sorted(people.items(), key=lambda z: -z[1])[:3]]))
 
@@ -614,7 +673,7 @@ def matches(jump, ctx):
     """Which versions' reason is present?"""
     out = []
     if jump: out.append("1")
-    if ctx["news_ok"] and ctx["good"] and not ctx["bad"]: out.append("2")
+    if ctx["good"] and not ctx["bad"]: out.append("2")
     if ctx["insiders"]["buying"]: out.append("3")
     return out
 
@@ -878,12 +937,11 @@ def backtest(c, cfg):
                 cand.append(dict(sym=sym, name=name, cik=cik, sic=sic, t=t, d=p["d"][t], price=p["raw"][t],
                                  jump=ck["jump"], cap=info["cap"], growth=info["growth"], o=o))
         used += seen
-    full, pending, free, news_ok = {v: [] for v in VERSIONS}, collections.Counter(), {}, True
+    full, pending, free = {v: [] for v in VERSIONS}, collections.Counter(), {}
     insiders_ok = len(get(c, "insider_q", [])) >= 0.9 * 4 * (dt.date.today().year - 2016)
     for i, x in enumerate(cand):
         step(c, "Backtest: reading news and filings for signal %d of %d" % (i + 1, len(cand)), False)
         ctx = context(c, cfg, x["sym"], x["cik"], x["d"])
-        news_ok &= ctx["news_ok"]
         if i % 20 == 0: c.commit()
         for v in matches(x["jump"], ctx):
             if x["t"] < free.get((v, x["sym"]), -1):
@@ -901,10 +959,10 @@ def backtest(c, cfg):
     spans = {"all": lambda r: True, "before": lambda r: r["d"] < cut, "after": lambda r: r["d"] >= cut}
     by = lambda x: {k: summary(r for r in x if f(r)) for k, f in spans.items()}
     res = dict(when=time.time(), through=last_day, companies=used, base=by(base), breakout=by(brk),
-               list=get(c, "list", {}), news_ok=news_ok, split=SPLIT_DATE[:4], candidates=len(cand), versions={})
+               list=get(c, "list", {}), split=SPLIT_DATE[:4], candidates=len(cand), versions={})
     for v, x in full.items():
         res["versions"][v] = dict(
-            by(x), pending=pending[v], verdict="none" if v == "2" and not news_ok or v == "3" and not insiders_ok else verdict(x, base, cut),
+            by(x), pending=pending[v], verdict="none" if v == "3" and not insiders_ok else verdict(x, base, cut),
             exits={k: exit_stats(x, k) for k in ("ret", "trail", "fail")},
             market={k: summary([r for r in x if r["up"] is w]) for k, w in (("up", True), ("down", False))},
             industry={k: summary([r for r in x if r["ind"] is w]) for k, w in (("strong", True), ("weak", False))})
@@ -968,7 +1026,7 @@ def scan(c, cfg):
         step(c, "Scan: reading news and insider filings %d of %d" % (i + 1, len(hits + watch)), False)
         ctx = context(c, cfg, r["sym"], r["cik"], last_day, live=True)
         news_ok &= ctx["news_ok"]
-        r.update(versions=matches(r["jump"], ctx), good=ctx["good"][:3], bad=ctx["bad"][:3], insiders=ctx["insiders"],
+        r.update(versions=matches(r["jump"], ctx), good=ctx["good"][:3], bad=ctx["bad"][:3], headlines=ctx["headlines"], insiders=ctx["insiders"],
                  strong=groups.strong(r["sic"], last_day), short=short_interest(r["sym"]))
     found = sorted((r for r in hits if r["versions"]), key=lambda r: (-len(r["versions"]), -r["day"]))
     for r in found:
