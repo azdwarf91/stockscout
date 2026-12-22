@@ -59,12 +59,14 @@ ReadWritePaths=$DATA"
 cat > $SVC/swingscout.service <<UNIT
 [Unit]
 Description=Swing Scout site
-After=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=0
 [Service]
 $limits
 Environment=SWING_PORT=$PORT
 ExecStart=/usr/bin/env python3 $APP/web.py
 Restart=on-failure
+RestartSec=5
 OOMPolicy=continue
 [Install]
 WantedBy=multi-user.target
@@ -91,12 +93,14 @@ systemctl enable -q swingscout.service swingscout-nightly.timer
 systemctl restart swingscout.service
 systemctl start swingscout-nightly.timer
 
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active" && ! ufw status | grep -q "^$PORT/tcp"; then
+LINK=$SVC/swingscout.service.d/proxy.conf
+if [ ! -f $LINK ] && command -v ufw >/dev/null && ufw status | grep -q "Status: active" && ! ufw status | grep -q "^$PORT/tcp"; then
   read -r -p "The firewall is on. Open port $PORT so you can reach the site? [y/N] " a
   [ "${a,,}" = y ] && ufw allow "$PORT/tcp" >/dev/null && echo "Opened."
 fi
 sleep 2
 systemctl is-active -q swingscout.service || { echo "The site did not start:"; journalctl -u swingscout -n 15 --no-pager; exit 1; }
+if [ -f $LINK ]; then echo; echo "Ready: https://$(sed -n 's/^# address: //p' $LINK)"; exit 0; fi
 ip=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 echo
 echo "Ready: https://$ip:$PORT"

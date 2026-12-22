@@ -5,6 +5,7 @@ import urllib.parse
 import engine as E
 
 PORT = int(os.environ.get("SWING_PORT", "8443"))
+PROXY = os.environ.get("SWING_PROXY")     # set by connect.sh: only the droplet's own web server can reach us
 SECRET = os.path.join(E.HOME, "login.json")
 CERT, KEY = os.path.join(E.HOME, "cert.pem"), os.path.join(E.HOME, "key.pem")
 SESSIONS, FAILS = {}, []            # token -> (expiry, form token); recent failed logins
@@ -305,7 +306,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         path, now = self.path, time.time()
         if path == "/login":
             FAILS[:] = [x for x in FAILS if now - x[0] < 900]
-            ip = self.client_address[0]
+            # Behind the web server, it adds the real visitor's address as the last entry.
+            ip = (self.headers.get("X-Forwarded-For") or "?").split(",")[-1].strip() if PROXY else self.client_address[0]
             if sum(x[1] == ip for x in FAILS) >= 6 or len(FAILS) >= 60:
                 return self.send(429, login("Too many tries. Wait 15 minutes, then try again."))
             FAILS.append((now, ip))         # counted first, so parallel guesses cannot slip through
@@ -338,6 +340,8 @@ class Server(http.server.ThreadingHTTPServer):
     def finish_request(self, request, client_address):
         # The secure handshake happens in the visitor's own thread, so one slow visitor cannot block others.
         request.settimeout(20)
+        if not self.ctx:
+            return super().finish_request(request, client_address)
         with self.ctx.wrap_socket(request, server_side=True) as s:
             self.RequestHandlerClass(s, client_address, self)
 
@@ -349,9 +353,10 @@ class Server(http.server.ThreadingHTTPServer):
 def main():
     if sys.argv[1:] == ["password"]:
         return set_password()
-    s = Server(("0.0.0.0", PORT), Site)
-    s.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    s.ctx.load_cert_chain(CERT, KEY)
+    s = Server((PROXY or "0.0.0.0", PORT), Site)
+    if not PROXY:
+        s.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        s.ctx.load_cert_chain(CERT, KEY)
     s.serve_forever()
 
 

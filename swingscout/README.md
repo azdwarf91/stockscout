@@ -22,6 +22,13 @@ In the droplet's web console, from this folder:
 It asks for Alpaca **paper** keys, an email address (the SEC requires one), and a password for the site.
 These stay on the droplet in `/var/lib/swingscout`. Never put them in this repository.
 
+## Normal web address
+
+    sudo bash connect.sh         (undo with: sudo bash connect.sh undo)
+
+Serves the site through the web server Stock Scout already runs, with a trusted certificate, and stops
+exposing the extra port. It adds `docker-compose.override.yml` beside Stock Scout and edits none of its files.
+
 ## Data, all free
 
 Alpaca (prices, news), SEC EDGAR (financials, filings, insider trades), FINRA (short interest).
@@ -36,6 +43,8 @@ Alpaca (prices, news), SEC EDGAR (financials, filings, insider trades), FINRA (s
 Leads to research, not financial advice.
 
 ## Remove
+
+Run `sudo bash connect.sh undo` first if you used it.
 
     sudo systemctl disable --now swingscout swingscout-nightly.timer
     sudo rm -rf /opt/swingscout /var/lib/swingscout /etc/systemd/system/swingscout*
