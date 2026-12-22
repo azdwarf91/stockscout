@@ -30,7 +30,7 @@ fi
 id swingscout >/dev/null 2>&1 || useradd --system --home-dir $DATA --shell /usr/sbin/nologin swingscout
 install -d -m 755 $APP
 install -d -m 700 -o swingscout -g swingscout $DATA
-install -m 644 engine.py web.py $APP/
+install -m 644 engine.py web.py study.py $APP/
 as() { runuser -u swingscout -- env SWING_HOME=$DATA PYTHONDONTWRITEBYTECODE=1 python3 "$@"; }
 
 [ -f $DATA/config.json ] || as $APP/engine.py setup

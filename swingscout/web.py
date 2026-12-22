@@ -9,9 +9,9 @@ PROXY = os.environ.get("SWING_PROXY")     # set by connect.sh: only the droplet'
 SECRET = os.path.join(E.HOME, "login.json")
 CERT, KEY = os.path.join(E.HOME, "cert.pem"), os.path.join(E.HOME, "key.pem")
 SESSIONS, FAILS = {}, []            # token -> (expiry, form token); recent failed logins
-JOBS = {"full": "Update everything", "backtest": "Run backtest", "scan": "Run scan"}
+JOBS = {"full": "Update everything", "backtest": "Run backtest", "scan": "Run scan", "study": "Run the study"}
 RUNNING = {"full": "Updating everything", "backtest": "Running the backtest", "scan": "Running the scan",
-           "nightly": "Running the nightly scan"}
+           "nightly": "Running the nightly scan", "study": "Running the Before the jump study"}
 e = lambda x: html.escape(str(x), quote=True)
 
 
@@ -248,7 +248,7 @@ def home(form):
     busy, o = running(), []
     tok = "<input type=hidden name=form value='%s'>" % form
     o.append("<header><h1>Swing Scout</h1><form method=post action=/logout>%s<button class=link>Log out</button></form></header><main>"
-             "<nav><a href=#score>Scoreboard</a><a href=#matches>Matches</a><a href=#watch>Watch list</a><a href=#record>Track record</a></nav>" % tok)
+             "<nav><a href=#score>Scoreboard</a><a href=#matches>Matches</a><a href=#watch>Watch list</a><a href=#record>Track record</a><a href=/jump>Before the jump</a></nav>" % tok)
     if busy:
         o.append("<div class=note role=status><strong>%s</strong><br>%s</div>" % (e(RUNNING.get((job or {}).get("name"), "Working")), e(stepped or "Starting")))
     elif job and job.get("error"):
@@ -257,6 +257,7 @@ def home(form):
         o.append("<div class='note bad'><strong>The last run was interrupted</strong><br>Start it again to pick up where it left off.</div>")
     o.append("<form method=post action=/run class=row>%s" % tok)
     for k, t in JOBS.items():
+        if k == "study": continue
         o.append("<button name=job value=%s%s%s>%s</button>" % (k, " class=main" if k == "full" else "",
                  " disabled" if busy or k != "full" and not b else "", t))
     o.append("</form><p class=soft>A scan also runs on its own every weekday evening. This site cannot place orders.</p>"
@@ -264,6 +265,72 @@ def home(form):
              "<p class=soft style='margin:44px 0'>These are leads to research, not buy signals or financial advice. Announcements are "
              "sorted by keywords, so read them yourself.</p></main>")
     return shell("".join(o), busy)
+
+
+def jump(form):
+    c = E.db()
+    try:
+        r, ready, job, stepped = E.get(c, "study"), E.get(c, "backtest"), E.get(c, "job"), E.get(c, "step")
+    finally:
+        c.close()
+    busy = running()
+    o = ["<header><h1>Before the jump</h1><a href=/>Swing Scout</a></header><main><p>What did stocks look like before they gained "
+         "50% within 3 months, and was it any different from stocks that fell 30%?</p>"]
+    if busy:
+        o.append("<div class=note role=status><strong>%s</strong><br>%s</div>" % (e(RUNNING.get((job or {}).get("name"), "Working")), e(stepped or "Starting")))
+    elif job and job.get("name") == "study" and job.get("error"):
+        o.append("<div class='note bad'><strong>The study stopped</strong><br>%s</div>" % e(job["error"]))
+    if not r:
+        o.append("<h2>How it works</h2><ol><li>Find patterns in the years through 2021.</li><li>Narrow them to one using 2022 and 2023.</li>"
+                 "<li>Test that one, once, on 2024 onward.</li></ol><p>To pass, a pattern must come before big runs 1.5 times as often as "
+                 "normal, without more crashes than normal, and beat the small-company index. The study runs once and its result stands.</p>"
+                 "<form method=post action=/run class=row><input type=hidden name=form value='%s'><button class=main name=job value=study%s>"
+                 "Run the study</button></form>%s</main>" % (form, "" if ready and not busy else " disabled",
+                 "" if ready else "<p class=soft>Finish Update everything on the main page first.</p>"))
+        return shell("".join(o), busy)
+    f, N = r["final"], r["normal"]
+    if not f:
+        o.append("<h2>Result: nothing held up</h2><p>%s of %s patterns looked good through 2021, and none of the best 20 held up in 2022 and 2023. "
+                 "The final years were never used, so they are still a fair test for a future idea.</p>"
+                 % (format(r["passed_find"], ","), format(r["patterns"], ",")))
+    else:
+        t = {"pass": "passed the final test", "fail": "failed the final test", "few": "too few signals to judge"}[f["verdict"]]
+        o.append("<h2>Result: %s</h2><p><strong>%s</strong></p><div class=wide><table><tr><th>2024 onward<th>Signals<th>Ran 50%%+ first"
+                 "<th>Fell 30%%+ first<th>Average vs index<th>Typical vs index</tr><tr><td>This pattern<td>%d<td>%s<td>%s<td>%s<td>%s</tr>"
+                 "<tr><td>Ordinary stocks<td>%s<td>%s<td>%s<td>–<td>–</tr></table></div>"
+                 % (t, e(f["pattern"]), f["n"], one(f["run"]), one(f["crash"]), tone(f["ex"]), tone(f["typical"]),
+                    format(N["test"]["n"], ","), one(N["test"]["run"]), one(N["test"]["crash"])))
+        if f["verdict"] == "pass":
+            o.append("<p>It still needs a live track record before it means much.</p>")
+    ev = r["events"]
+    o.append("<h2>What came before</h2><p>Through 2021: %s big runs, %s crashes, and %s sudden spikes of 25%%+ within two days. Each clue covers about "
+             "20%% of all stocks, so 20%% means it told us nothing. A useful clue is high before runs and low before crashes.</p>"
+             % tuple(format(ev[k], ",") for k in ("run", "crash", "spike")))
+    for when in ("Months", "Weeks", "Days"):
+        rows = sorted((x for x in r["before"] if x["when"] == when), key=lambda x: x["crash"] - x["run"])
+        o.append("<h3 style='margin-top:22px'>%s before</h3><div class=wide><table><tr><th>Clue<th>All stocks<th>Before runs<th>Before crashes"
+                 "<th>Before spikes</tr>" % when)
+        o += ["<tr><td>%s<td>%s<td>%s<td>%s<td>%s</tr>" % ((e(x["clue"]),) + tuple(pct(x[k], False) for k in ("all", "run", "crash", "spike"))) for x in rows]
+        o.append("</table></div>")
+    m = r.get("minutes") or {}
+    have = [y for y, k in sorted(m.items()) if k > 0]
+    o.append("<h3 style='margin-top:22px'>Hours before</h3><p>%s</p>" % (
+        "Not studied yet. Your Alpaca keys do return minute prices for %s, so it is possible." % ", ".join(have) if have else
+        "Not studied. Your Alpaca keys did not return minute prices for past years."))
+    o.append("<h2>How the patterns were narrowed</h2><p>%s patterns tried, %s looked good through 2021, and %d of the best 20 held up in 2022 and 2023.</p>"
+             % (format(r["patterns"], ","), format(r["passed_find"], ","), r["kept"]))
+    if r["table"]:
+        o.append("<div class=wide><table><tr><th>Best 20, compared with normal<th>Runs to 2021<th>Crashes to 2021<th>Runs 2022-23<th>Crashes 2022-23<th>Held up</tr>")
+        for x in r["table"]:
+            o.append("<tr><td>%s<td>%.1fx<td>%.1fx<td>%.1fx<td>%.1fx<td>%s</tr>" % (e(x["pattern"]), x["find"][1], x["find"][2],
+                     x["narrow"][1], x["narrow"][2], "Yes" if x["ok"] else "No"))
+        o.append("</table></div>")
+    o.append("<p class=soft style='margin:44px 0'>%s samples, taken every 10 market days, ranked against other stocks on the same day. Missing delisted "
+             "companies may hide some crashes. Research, not financial advice.</p></main>" % format(r["samples"], ","))
+    return shell("".join(o), busy)
+
+
+def one(x): return "%.1f%%" % (100 * x)
 
 
 def login(msg=""):
@@ -298,13 +365,14 @@ class Site(http.server.BaseHTTPRequestHandler):
                 return v, s[1]
         return None, None
 
-    def go(self, **h): self.send(303, Location="/", **h)
+    def go(self, to="/", **h): self.send(303, Location=to, **h)
 
     def do_GET(self):
         path, (tok, form) = urllib.parse.urlsplit(self.path).path, self.session()
-        if path not in ("/", "/signals.csv"): return self.send(404, "Not found", "text/plain")
-        if not tok: return self.send(200, login()) if path == "/" else self.go()
+        if path not in ("/", "/jump", "/signals.csv"): return self.send(404, "Not found", "text/plain")
+        if not tok: return self.send(200, login()) if path in ("/", "/jump") else self.go()
         if path == "/": return self.send(200, home(form))
+        if path == "/jump": return self.send(200, jump(form))
         if not os.path.exists(E.SIGNALS): return self.send(404, "Run the backtest first.", "text/plain")
         with open(E.SIGNALS, "rb") as f:
             self.send(200, f.read(), "text/csv", Content_Disposition="attachment; filename=swing_signals.csv")
@@ -343,7 +411,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                 p = subprocess.Popen([sys.executable, os.path.abspath(E.__file__), q["job"]])
                 threading.Thread(target=p.wait, daemon=True).start()
                 time.sleep(1.2)             # long enough for the job to show as running
-            return self.go()
+            return self.go("/jump" if q["job"] == "study" else "/")
         self.send(404, "Not found", "text/plain")
 
 

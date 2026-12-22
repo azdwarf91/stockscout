@@ -34,6 +34,11 @@ exposing the extra port. It adds `docker-compose.override.yml` beside Stock Scou
 
 Alpaca (prices, news), SEC EDGAR (financials, filings, insider trades), FINRA (short interest).
 
+## Before the jump
+
+A one-time study of what stocks looked like before big runs, compared with what came before crashes. Its rules were
+fixed before any result and are written at the top of `study.py`. It has its own page and changes nothing else.
+
 ## Known limits
 
 - Some delisted companies cannot be matched to their filings, so the backtest may look better than reality.

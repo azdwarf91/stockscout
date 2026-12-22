@@ -1166,6 +1166,9 @@ def run(job):
             cfg = config()
             if job in ("full", "nightly"):
                 update(c, cfg, job == "full")
+            if job == "study":
+                import study
+                study.run(c, cfg)
             if job in ("full", "backtest"):
                 backtest(c, cfg)
             if job in ("full", "scan", "nightly"):
@@ -1186,7 +1189,7 @@ def run(job):
 def main():
     cmd = sys.argv[1] if len(sys.argv) == 2 else ""
     if cmd == "setup": setup()
-    elif cmd in ("full", "backtest", "scan", "nightly"): sys.exit(run(cmd))
+    elif cmd in ("full", "backtest", "scan", "nightly", "study"): sys.exit(run(cmd))
     else: print(__doc__)
 
 

@@ -43,3 +43,12 @@ if os.path.exists(E.SIGNALS):
         q = [r for r in csv.DictReader(f) if r["version"] == "Quality"]
     for r in q[::max(1, len(q) // 12)]:
         print("  ", r["symbol"], r["signal_date"], r["reason"], "| return", r["return_pct"])
+
+r = E.get(c, "study")
+if r:
+    print("\nBEFORE THE JUMP samples", r["samples"], "events", r["events"], "minute prices", r["minutes"])
+    print("normal", {k: "n %d run %.1f%% crash %.1f%%" % (x["n"], 100 * x["run"], 100 * x["crash"]) for k, x in r["normal"].items()})
+    print("patterns", r["patterns"], "good to 2021", r["passed_find"], "held up", r["kept"], "FINAL", r["final"])
+    for x in r["table"]: print("  %-75s" % x["pattern"][:75], *("n %d run %.2fx crash %.2fx" % tuple(x[k]) for k in ("find", "narrow")), x["ok"])
+    print("clue: all / runs / crashes / spikes")
+    for x in r["before"]: print("  %-42s" % x["clue"], *(p(x[k]) for k in ("all", "run", "crash", "spike")))
