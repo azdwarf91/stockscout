@@ -1,0 +1,41 @@
+# Swing Scout
+
+Looks for US stocks with signs of a 50%+ move, three different ways, and shows which way works best.
+It is separate from Stock Scout and contains no code that can place an order.
+
+| Version | Its reason to expect a move |
+|---|---|
+| Numbers | An 8%+ up day on heavy volume in the past 60 trading days |
+| News | Raised guidance, a beat, a contract, an approval, or a large new investor, with no red flags |
+| Insiders | Executives or directors buying their own stock in the past 6 months |
+
+All three also need sales growth of 15%+ that is speeding up, a new 52-week high on strong volume,
+a 6-month return at least 10 points ahead of the S&P 500, and no heavy share sales or cash shortage.
+Companies are roughly $300 million to $10 billion in size.
+
+## Install or update
+
+In the droplet's web console, from this folder:
+
+    sudo bash install.sh
+
+It asks for Alpaca **paper** keys, an email address (the SEC requires one), and a password for the site.
+These stay on the droplet in `/var/lib/swingscout`. Never put them in this repository.
+
+## Data, all free
+
+Alpaca (prices, news), SEC EDGAR (financials, filings, insider trades), FINRA (short interest).
+
+## Known limits
+
+- Some delisted companies cannot be matched to their filings, so the backtest may look better than reality.
+- News is sorted by keywords and will misread some headlines.
+- Testing three versions raises the odds that one looks good by luck. Trust the track record more over time.
+- The pass mark was set before any results. Do not loosen the rules to get a pass.
+
+Leads to research, not financial advice.
+
+## Remove
+
+    sudo systemctl disable --now swingscout swingscout-nightly.timer
+    sudo rm -rf /opt/swingscout /var/lib/swingscout /etc/systemd/system/swingscout*

@@ -1,0 +1,6 @@
+__pycache__/
+*.db*
+config.json
+login.json
+*.pem
+*.csv
