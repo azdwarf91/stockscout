@@ -96,8 +96,11 @@ class FakeFinnhub:
                 {"name": "CFO", "change": -5000, "transactionPrice": 52.0, "transactionCode": "S", "transactionDate": "2026-11-10"},
                 {"name": "Dir", "change": 100, "transactionPrice": 0, "transactionCode": "A", "transactionDate": "2026-11-01"}]
 
-    def earnings_calendar(self, days_ahead=30):
+    def earnings_calendar(self, days_ahead=30, symbol=None):
         d = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+        if symbol:
+            far = (dt.date.today() + dt.timedelta(days=70)).isoformat()
+            return [{"symbol": "FAR", "date": far, "hour": "bmo"}] if symbol == "FAR" else []
         return [{"symbol": "S010", "date": d, "hour": "amc"}]
 
 
@@ -115,7 +118,7 @@ def fake_claude_text(shortlist):
 
 
 class FakeSEC:
-    def recent_filings(self, s, days=45):
+    def recent_filings(self, s, days=45, forms=None):
         return [{"form": "8-K", "date": "2026-11-20", "desc": "8-K", "items": "2.02,9.01"}]
 
 

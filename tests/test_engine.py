@@ -217,8 +217,10 @@ def test_wait_expiry_dates():
     from app import toppick
     tue = dt_.date(2026, 12, 1)
     assert toppick.wait_expiry_date(3, None, tue) == dt_.date(2026, 12, 4)            # Fri
-    assert toppick.wait_expiry_date(5, None, tue) == dt_.date(2026, 12, 8)            # skips the weekend
-    assert toppick.wait_expiry_date(5, "2026-12-07", tue) == dt_.date(2026, 12, 4)    # day before earnings (Mon -> Fri)
+    assert toppick.wait_expiry_date(5, None, tue) == dt_.date(2026, 12, 4)            # capped at 3 market days
+    fri = dt_.date(2026, 12, 4)
+    assert toppick.wait_expiry_date(3, None, fri) == dt_.date(2026, 12, 9)            # skips the weekend
+    assert toppick.wait_expiry_date(3, "2026-12-08", fri) == dt_.date(2026, 12, 7)    # day before earnings
 
 
 def test_plan_review_pullback_and_waiting_cancel():
@@ -541,6 +543,8 @@ def test_pullback_orders_are_armed_then_sent(monkeypatch, tmp_path):
     monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
     price = {"AXGN": 65.0}
     monkeypatch.setattr(e, "price_now", lambda s: price.get(s))
+    monkeypatch.setattr(e, "_room_for", lambda a: None)
+    monkeypatch.setattr(e, "_stale_order", lambda *a: False)
     assert e.auto_place("2026-12-17") == ["AXGN"]
     assert placed == [] and trading.load_armed()[0]["limit"] == 61.0        # held, not sent: 6.6% away
     assert e.manage_armed(True) == {"sent": [], "rearmed": []}
@@ -565,7 +569,8 @@ def test_armed_orders_show_as_pending_and_cancel(monkeypatch, tmp_path):
     trading.arm({"symbol": "SLDE", "qty": 2, "limit": 25.1, "stop": 23.6, "target": 28.5, "expires": "2026-12-24"})
     pend = trading._armed_as_pending()
     snap = sizing.account_snapshot({"account": {"equity": 480, "cash": 100}, "positions": [], "pending": pend})
-    assert snap["pending_cost"] == 50.2 and abs(snap["open_risk"] - 3.0) < 1e-6     # still counted in risk and cash
+    assert snap["pending_cost"] == 0 and snap["open_risk"] == 0                    # armed: reserves nothing
+    assert snap["armed_cost"] == 50.2 and abs(snap["armed_risk"] - 3.0) < 1e-6
     trading.cancel(None, "armed-SLDE")
     assert trading.load_armed() == []
     trading.arm({"symbol": "OLD", "qty": 1, "limit": 10, "stop": 9, "target": 12, "expires": "2026-12-01"})
@@ -586,6 +591,8 @@ def _armed_engine(monkeypatch, tmp_path):
     placed, sent_alerts = [], []
     monkeypatch.setattr(eng.trading, "place", lambda b, p, c: placed.append(p) or {"order": {"id": "x"}})
     monkeypatch.setattr(eng.alerts, "send", lambda title, *a, **k: sent_alerts.append(title))
+    monkeypatch.setattr(e, "_room_for", lambda a: None)
+    monkeypatch.setattr(e, "_stale_order", lambda *a: False)
     return e, placed, sent_alerts
 
 
@@ -667,3 +674,29 @@ def test_auto_swap_sells_nothing_when_the_buy_breaks_a_rule(monkeypatch, tmp_pat
     assert e.auto_swap(res)["EXPO"].startswith("not done") and calls == []
     e, calls, res = _swap_setup(monkeypatch, tmp_path, reviewed=False)
     assert e.auto_swap(res)["EXPO"].startswith("not done") and calls == []
+
+
+
+def test_armed_order_waits_for_room_and_stale_orders_are_dropped(monkeypatch, tmp_path):
+    import app.engine as eng
+    from app import config, trading
+    e = make_engine()
+    for k, v in {"TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "ARM_ORDERS": True, "ARM_PCT": 2.0,
+                 "DISARM_PCT": 4.0, "HOLD_PCT": 3.0, "DATA_DIR": str(tmp_path), "MAX_TOTAL_RISK_PCT": 6,
+                 "CASH_RESERVE_PCT": 10, "ARMED_RESERVE": False, "STALE_ATR": 2.0, "STALE_DAYS_LEFT": 2}.items():
+        monkeypatch.setattr(config, k, v)
+    pf = {"account": {"equity": 500, "cash": 100}, "core": {"value": 200}, "pending": [],
+          "positions": [{"symbol": "EXPO", "qty": 1, "avg": 100.0, "stop": {"price": 76.0}}]}   # $24 of $30 used
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: dict(pf, pending=pf["pending"] + trading._armed_as_pending()))
+    e.profiles = {"EXPO": {"sector": "Industrials"}, "DIS": {"sector": "Media"}, "SLDE": {"sector": "Insurance"}}
+    trading.arm({"symbol": "DIS", "qty": 1, "limit": 129.5, "stop": 120.0, "target": 150, "expires": "2026-12-29"})
+    assert "risk room" in e._room_for(trading.load_armed()[0])          # 9.50 more would pass 6%
+    trading.arm({"symbol": "SLDE", "qty": 2, "limit": 25.1, "stop": 23.6, "target": 28.5, "expires": "2026-12-24"})
+    assert e._room_for([a for a in trading.load_armed() if a["symbol"] == "SLDE"][0]) is None   # $3 fits
+    monkeypatch.setattr(e, "features_for", lambda s: {"atr": 1.0})
+    monkeypatch.setattr(e, "price_now", lambda s: 28.0)
+    today = dt_.date(2026, 12, 22)
+    assert e._stale_order("SLDE", 25.1, "2026-12-24", today)            # $2.90 above, 2 days left
+    assert not e._stale_order("SLDE", 25.1, "2026-12-29", today)        # time left
+    monkeypatch.setattr(e, "price_now", lambda s: 26.5)
+    assert not e._stale_order("SLDE", 25.1, "2026-12-24", today)        # close enough

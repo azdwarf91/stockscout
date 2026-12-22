@@ -686,7 +686,7 @@ async function loadPortfolio() {
       <button class="btn-sm" id="testalert">Send test alert</button></div>` : "";
   const zs = j.sizes && j.sizes.account;
   const riskHtml = zs ? `<div class="alertline">🛡️ At risk if every stop hits: <b class="${zs.open_risk_pct > zs.risk_limit_pct / 100 ? "down" : ""}">${money(zs.open_risk)}</b>
-      (${(zs.open_risk_pct * 100).toFixed(1)}% of the ${zs.risk_limit_pct}% limit)${zs.pending_cost ? ` · ${money(zs.pending_cost)} reserved for pending buys (armed ones stay invested in ${esc((j.core && j.core.symbol) || "SPY")} until sent)` : ""}
+      (${(zs.open_risk_pct * 100).toFixed(1)}% of the ${zs.risk_limit_pct}% limit)${zs.pending_cost ? ` · ${money(zs.pending_cost)} reserved for orders at Alpaca` : ""}${zs.armed_cost ? ` · armed orders (${money(zs.armed_cost)}, ${money(zs.armed_risk)} risk) reserve nothing until sent; room is checked then` : ""}
       · Sizing: ${j.sizes.settings.risk_pct}% risk per trade, max ${j.sizes.settings.max_position_pct}% in one stock, ${j.sizes.settings.cash_reserve_pct}% cash kept free
       ${zs.notes && zs.notes.length ? ` · <span class="msg-warn">${esc(zs.notes.join("; "))}</span>` : ""}</div>` : "";
   $("portfolio").innerHTML = tiles + alHtml + riskHtml + mgLine + pos + swHtml + pend + other + logs;

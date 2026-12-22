@@ -104,6 +104,15 @@ DISARM_PCT = float(os.environ.get("DISARM_PCT") or 4.0)
 # an armed order whose price has fallen more than HOLD_PCT below its limit is not sent blindly: it waits
 # for the next morning review (bad news?). At or below its stop it is canceled.
 HOLD_PCT = float(os.environ.get("HOLD_PCT") or 3.0)
+# Armed (not yet sent) pullback orders don't reserve risk room or cash: far-off orders shouldn't block
+# new buys. Room is checked when an order is about to be sent; if there's none, it waits its turn.
+ARMED_RESERVE = _s("ARMED_RESERVE", "false").lower() in ("1", "true", "yes")
+# Pullback orders last at most this many market days, then get re-decided with fresh prices and news.
+PULLBACK_MAX_DAYS = int(os.environ.get("PULLBACK_MAX_DAYS") or 3)
+# Cancel a pullback order whose stock is this many daily ranges (ATR) above its limit with
+# STALE_DAYS_LEFT market days or less to go: it almost never fills.
+STALE_ATR = float(os.environ.get("STALE_ATR") or 2.0)
+STALE_DAYS_LEFT = int(os.environ.get("STALE_DAYS_LEFT") or 2)
 AUTO_BUY = _s("AUTO_BUY", "true").lower() in ("1", "true", "yes")
 AUTO_BUY_LIVE = _s("AUTO_BUY_LIVE", "false").lower() in ("1", "true", "yes")
 AUTO_BUY_MAX_PER_DAY = int(os.environ.get("AUTO_BUY_MAX_PER_DAY") or 3)

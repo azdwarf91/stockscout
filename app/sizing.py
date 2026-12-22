@@ -30,14 +30,20 @@ def account_snapshot(pf):
         else:
             open_risk += 0.10 * p["avg"] * p["qty"]
             notes.append(f"{p['symbol']} has no stop; counted as 10% at risk")
-    pending_cost = 0.0
+    pending_cost, armed_cost, armed_risk = 0.0, 0.0, 0.0
     for o in pf.get("pending") or []:
         qty = float(o.get("qty") or 0) - float(o.get("filled_qty") or 0)
         lim = float(o.get("limit_price") or 0)
-        pending_cost += qty * lim
         st = (o.get("stop") or {}).get("price")
-        open_risk += qty * (lim - st) if st else 0.10 * qty * lim
+        risk = qty * (lim - st) if st else 0.10 * qty * lim
+        if o.get("armed") and not config.ARMED_RESERVE:
+            armed_cost += qty * lim          # held here, not at Alpaca: reserves nothing until sent
+            armed_risk += risk
+            continue
+        pending_cost += qty * lim
+        open_risk += risk
     return {"equity": equity, "cash": cash, "open_risk": round(open_risk, 2), "pending_cost": round(pending_cost, 2),
+            "armed_cost": round(armed_cost, 2), "armed_risk": round(armed_risk, 2),
             "notes": notes, "positions": pf["positions"]}
 
 
@@ -177,6 +183,7 @@ def suggest_all(pf, state, profiles=None):
             "account": {"equity": snap["equity"], "open_risk": snap["open_risk"],
                         "open_risk_pct": snap["open_risk"] / snap["equity"] if snap["equity"] else None,
                         "risk_limit_pct": config.MAX_TOTAL_RISK_PCT, "pending_cost": snap["pending_cost"],
+                        "armed_cost": snap.get("armed_cost"), "armed_risk": snap.get("armed_risk"),
                         "notes": snap["notes"]},
             "settings": {"risk_pct": config.RISK_PER_TRADE_PCT, "max_position_pct": config.MAX_POSITION_PCT,
                          "max_total_risk_pct": config.MAX_TOTAL_RISK_PCT, "cash_reserve_pct": config.CASH_RESERVE_PCT}}

@@ -947,6 +947,40 @@ class Engine:
         pct = config.ARM_PCT if pct is None else pct
         return bool(price) and price <= float(limit) * (1 + pct / 100)
 
+    def _stale_order(self, sym, limit, expires, today):
+        """A pullback order far above its limit with little time left almost never fills."""
+        try:
+            left = 0
+            d, end = today, dt.date.fromisoformat(str(expires)[:10])
+            while d < end:
+                d += dt.timedelta(days=1)
+                left += d.weekday() < 5
+        except (TypeError, ValueError):
+            return False
+        atr = (self.features_for(sym) or {}).get("atr")
+        price = self.price_now(sym)
+        return bool(atr and price and left <= config.STALE_DAYS_LEFT and price > limit + config.STALE_ATR * atr)
+
+    def _room_for(self, a):
+        """Before sending an armed order: is there risk room and cash for it now? None if yes,
+        else the reason (it then waits; others that fit go first)."""
+        pf = trading.portfolio(self.alpaca)
+        snap = sizing.account_snapshot(pf)
+        risk = a["qty"] * (a["limit"] - a["stop"])
+        if snap["open_risk"] + risk > snap["equity"] * config.MAX_TOTAL_RISK_PCT / 100 + 0.01:
+            return (f"no risk room: {snap['open_risk'] + risk:.2f} would be over the "
+                    f"{config.MAX_TOTAL_RISK_PCT:g}% limit")
+        reserve = snap["equity"] * config.CASH_RESERVE_PCT / 100
+        if snap["cash"] - snap["pending_cost"] - reserve < a["qty"] * a["limit"] - 0.01:
+            return "not enough cash after the orders already at Alpaca and the cash reserve"
+        held = {p["symbol"] for p in pf["positions"]}
+        if a["symbol"] in held:
+            return "already owned"
+        sec = (self.profiles.get(a["symbol"]) or {}).get("sector")
+        if sec and sec in {(self.profiles.get(s) or {}).get("sector") for s in held}:
+            return f"already own a {sec} stock"
+        return None
+
     def manage_armed(self, is_open):
         """Every exit check while the market is open: send armed pullback orders to Alpaca once the price
         is within ARM_PCT of the limit; pull back sent ones that have drifted DISARM_PCT above it (frees
@@ -954,8 +988,14 @@ class Engine:
         if not (config.ARM_ORDERS and is_open and config.TRADING_ENABLED and config.ALPACA_KEY_ID):
             return {"sent": [], "rearmed": []}
         sent, rearmed = [], []
-        for a in trading.load_armed():
+        today = dt.datetime.now(ET).date()
+        for a in sorted(trading.load_armed(), key=lambda x: (x.get("rank") or 99, x.get("created") or "")):
             sym = a["symbol"]
+            if self._stale_order(sym, a["limit"], a.get("expires"), today):
+                trading.disarm(sym, "stale: far above its limit with little time left")
+                trading.log_event("wait_canceled", sym, {"limit": a["limit"]},
+                                  result="far above its limit with little time left; canceled to free room")
+                continue
             if not self._near_limit(sym, a["limit"]):
                 continue
             price = self.price_now(sym)
@@ -979,6 +1019,12 @@ class Engine:
                 continue
             params = {"symbol": sym, "qty": a["qty"], "limit": a["limit"], "stop": a["stop"],
                       "target": a.get("target"), "entry": "wait", "expires": a.get("expires")}
+            room = self._room_for(a)
+            if room:
+                if not a.get("waiting_room"):
+                    trading.update_armed(sym, waiting_room=iso(now_utc()))
+                    trading.log_event("armed_no_room", sym, {"limit": a["limit"]}, result=room)
+                continue
             ctx = self.trade_context(sym)
             pv = trading.preview(self.alpaca, params, ctx)
             if pv["errors"] and not all("buying power" in e for e in pv["errors"]):
@@ -1000,6 +1046,14 @@ class Engine:
             if o.get("armed") or not (o.get("client_order_id") or "").startswith("ss-w"):
                 continue
             lim = float(o.get("limit_price") or 0)
+            if lim and self._stale_order(o["symbol"], lim, o.get("wait_until"), today):
+                try:
+                    trading.cancel(self.alpaca, o["id"])
+                    trading.log_event("wait_canceled", o["symbol"], {"limit": lim},
+                                      result="far above its limit with little time left; canceled to free room")
+                except Exception as e:
+                    log.info("stale cancel %s: %s", o["symbol"], e)
+                continue
             price = self.price_now(o["symbol"])
             if not (lim and price and price >= lim * (1 + config.DISARM_PCT / 100)) or not o.get("stop"):
                 continue

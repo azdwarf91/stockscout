@@ -240,7 +240,7 @@ momentum stock after a big run), say so and demand a clearly better setup before
 
 For "wait" stocks where the issue is PRICE (extended, want a pullback), give wait_limit: the price \
 you would happily buy at (below the current price, above the stop, usually near the 20-day average \
-or the bottom of the buy zone) and wait_days (1-5 trading days the idea stays valid). The investor \
+or the bottom of the buy zone) and wait_days (1-3 trading days the idea stays valid). The investor \
 can leave a limit order there. If the wait is about an event or confirmation rather than price, \
 leave wait_limit null.
 
@@ -283,7 +283,7 @@ def _business_days_ahead(start, n):
 def wait_expiry_date(days, earnings=None, today=None):
     """Last valid day for a pullback order: N trading days out, but never on/after earnings."""
     today = today or dt.date.today()
-    end = _business_days_ahead(today, max(1, min(5, int(days or 3))))
+    end = _business_days_ahead(today, max(1, min(config.PULLBACK_MAX_DAYS, int(days or 3))))
     if earnings:
         try:
             ed = dt.date.fromisoformat(earnings[:10])
@@ -420,7 +420,7 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
             except (TypeError, ValueError):
                 wl = None
             if wl:
-                wd = max(1, min(5, int(s.get("wait_days") or 3))) if str(s.get("wait_days") or "3").isdigit() else 3
+                wd = max(1, min(config.PULLBACK_MAX_DAYS, int(s.get("wait_days") or 3))) if str(s.get("wait_days") or "3").isdigit() else 3
                 wexp = wait_expiry_date(wd, (picks_by_sym.get(sym) or {}).get("earnings")).isoformat()
                 if wexp <= dt.date.today().isoformat():
                     wl, wd, wexp = None, None, None   # earnings too close: no time to wait

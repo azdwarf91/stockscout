@@ -31,9 +31,22 @@ def test_no_change_below_1R():
     assert ch["stop"] == 90 and ch["target"] == 120 and not ch["reasons"]
 
 
-def test_breakeven_at_1R():
-    ch = exits.plan_changes("X", pos(110), rec(), F, None)
-    assert ch["stop"] == 100 and "breakeven" in ch["reasons"][0]
+def test_breakeven_modes():
+    from app import config
+    try:
+        config.BREAKEVEN_MODE = "off"                       # default: no move at +1R
+        ch = exits.plan_changes("X", pos(110), rec(), F, None)
+        assert ch["stop"] == 90 and not ch["reasons"]
+        config.BREAKEVEN_MODE = "intraday"
+        ch = exits.plan_changes("X", pos(110), rec(), F, None)
+        assert ch["stop"] == 100 and "breakeven" in ch["reasons"][0]
+        config.BREAKEVEN_MODE = "close"                     # needs yesterday's close above +1R
+        ch = exits.plan_changes("X", pos(110), rec(), dict(F, prev_close=105), None)
+        assert ch["stop"] == 90
+        ch = exits.plan_changes("X", pos(110), rec(), dict(F, prev_close=111), None)
+        assert ch["stop"] == 100
+    finally:
+        config.BREAKEVEN_MODE = "off"
 
 
 def test_trailing_after_1_5R_uses_high_and_never_lowers():
@@ -84,10 +97,12 @@ def test_run_rules_end_to_end(b):
     feats = {"S001": {"atr": p0 * 0.01, "sma20": p0, "sma50": p0 * 0.95, "rsi": 60}}
     assert exits.run_rules(b, feats.get, {}) == []                    # first look: records R
     assert exits.load()["S001"]["R"] == pytest.approx(p0 * 0.05, rel=1e-3)
-    b.pos["S001"]["price"] = p0 * 1.06                                  # +1.2R
+    b.pos["S001"]["price"] = p0 * 1.06                                  # +1.2R: no breakeven move (off)
+    assert exits.run_rules(b, feats.get, {}) == []
+    b.pos["S001"]["price"] = p0 * 1.08                                  # +1.6R: trailing stop starts
     assert exits.run_rules(b, feats.get, {}) == ["S001"]
     pos = trading.portfolio(b)["positions"][0]
-    assert pos["stop"]["price"] == pytest.approx(p0, abs=0.01)
+    assert pos["stop"]["price"] == pytest.approx(p0 * 1.055, abs=0.02)
     assert exits.load()["S001"]["last_note"]["text"].startswith("Rules: up")
     # turned off -> untouched
     exits.set_auto("S001", False)
@@ -130,4 +145,49 @@ def test_ai_review_actions_and_guardrails(b):
 
 def test_horizon_days():
     assert exits.horizon_days("3-8 weeks") == 56 and exits.horizon_days("2-3 months") == 90
+    assert exits.horizon_days(None) == 42
+
+
+def test_watch_trigger_memory_and_after_close_check():
+    import datetime as dt
+    import tempfile
+    from app import config, exits
+    config.DATA_DIR = tempfile.mkdtemp()
+    exits.save({"AAA": {"auto": True}, "BBB": {"auto": True}})
+    exits._remember_review("AAA", {"reason": "hold", "watch": "close below $46.50", "watch_below": 46.5,
+                                   "key_risk": "beta"}, "hold", 48.0)
+    exits._remember_review("BBB", {"reason": "hold", "watch": "new high by Dec 24", "watch_above": 82,
+                                   "watch_by": "2026-12-24"}, "hold", 80.0)
+    d = exits.load()
+    assert d["AAA"]["last_review"]["watch"]["below"] == 46.5 and d["BBB"]["watch"]["by"] == "2026-12-24"
+    pos = [{"symbol": "AAA", "price": 47.0}, {"symbol": "BBB", "price": 80.5}]
+    assert exits.check_watch(pos, dt.date(2026, 12, 10)) == []
+    pos = [{"symbol": "AAA", "price": 46.0}, {"symbol": "BBB", "price": 81.0}]
+    hits = exits.check_watch(pos, dt.date(2026, 12, 24))
+    assert {h[0] for h in hits} == {"AAA", "BBB"}
+    assert exits.check_watch(pos, dt.date(2026, 12, 28)) == []          # alerts only once
+    d = exits.load()
+    assert d["AAA"]["watch_hit"] and "Watch trigger hit" in d["AAA"]["last_note"]["text"]
+    # a fresh review clears the hit and sets a new trigger; an instant trigger is ignored
+    exits._remember_review("AAA", {"reason": "r", "watch_below": 47.0}, "hold", 46.0)
+    d = exits.load()
+    assert "watch_hit" not in d["AAA"] and d["AAA"]["watch"]["below"] is None
+
+
+def test_ai_stop_floor():
+    from app import exits, config
+    config.MIN_STOP_ATR = 1.5
+    ns, note = exits._stop_floor(48.8, 49.23, 1.4)          # only 0.3 ATR below price: too tight
+    assert ns == round(49.23 - 2.1, 2) and "Rule" in note
+    ns, note = exits._stop_floor(46.70, 49.23, 1.4)          # 1.8 ATR below: allowed
+    assert ns == 46.70 and note == ""
+
+
+def test_horizon_days_ignores_dates():
+    from app import exits
+    assert exits.horizon_days("2-6 weeks (exit before 2027-02-11 earnings)") == 42
+    assert exits.horizon_days("3-8 weeks") == 56
+    assert exits.horizon_days("10 days") == 10
+    assert exits.horizon_days("1-2 months") == 60
+    assert exits.horizon_days("until earnings 2027-02-11") == 42
     assert exits.horizon_days(None) == 42

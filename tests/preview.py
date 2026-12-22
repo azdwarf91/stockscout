@@ -13,6 +13,7 @@ from app import config, main, trading  # noqa: E402
 from tests.test_engine import make_engine  # noqa: E402
 
 config.TOP_PICK_TIMES_ET = ["00:00"]
+b_cash_override = 500.0
 config.ALPACA_KEY_ID = "fake"
 e = make_engine()
 main.engine = e
@@ -27,6 +28,22 @@ from tests.fakes import fake_top_pick_runner as _tp
 
 
 def _runner(system, user, max_tokens=3000, model=None, tools=None, return_meta=False, **k):
+    if "Buy plan (prices" in user:
+        d = _j.loads(user.split("\n", 1)[1])
+        syms = [c["symbol"] for c in d["buy_plan"]]
+        st = [{"symbol": syms[0], "decision": "buy_now", "conviction": 4, "headline": "Fresh breakout on raised guidance",
+               "why_now": "Broke out of a 6-week base on 2x volume after raising guidance; still inside the buy zone with a tight stop under the breakout.",
+               "bull_case": ["Guidance raised 8%", "Insiders bought $1.2M in November"], "bear_case": ["Consumer slowdown risk"],
+               "invalidation": "Close back below the breakout level", "horizon": "3-8 weeks", "web_findings": "Confirmed the guidance raise; no negative news."}]
+        if len(syms) > 1:
+            st.append({"symbol": syms[1], "decision": "wait", "conviction": 3, "headline": "Good company, stretched entry",
+                       "why_now": "Up 9% in 3 days and 6% above its 20-day average.", "wait_for": "a pullback toward the 20-day average",
+                       "wait_limit": round(d["buy_plan"][1]["price"] * 0.97, 2), "wait_days": 3,
+                       "bull_case": ["Strong trend"], "bear_case": ["Extended"], "invalidation": "Loses the 50-day"})
+        if len(syms) > 2:
+            st.append({"symbol": syms[2], "decision": "skip", "headline": "S-3 shelf filing: dilution risk"})
+        return _j.dumps({"summary": "Market is cautious; one clean buy now, one to wait on, one skipped.", "stocks": st}), {}, \
+            {"citations": [{"url": "https://example.com/news", "title": "Company raises guidance"}], "queries": ["x"]}
     if user.startswith("Data:"):
         d = _j.loads(user.split("\n", 1)[1])
         hs = d["holdings"]
