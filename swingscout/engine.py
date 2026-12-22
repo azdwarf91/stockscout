@@ -11,6 +11,7 @@ Commands: setup | full | backtest | scan | nightly      (Python 3.9+, nothing to
 """
 import array, bisect, collections, csv, datetime as dt, fcntl, getpass, gzip, io, json, os
 import re, shutil, sqlite3, statistics as st, sys, time, zipfile
+import http.client as http_client
 import urllib.error, urllib.parse, urllib.request, zlib
 import xml.etree.ElementTree as ET
 
@@ -59,8 +60,9 @@ def market_day():
 # ---------------------------------------------------------------- downloads
 _last = {}
 
-def http(url, headers, gap, key, tries=6, data=None):
-    """GET with pacing, gzip and retries. Returns bytes, or None for a 404."""
+def http(url, headers, gap, key, tries=6, data=None, to=None):
+    """GET with pacing, gzip and retries. Returns bytes, or None for a 404.
+    With `to`, saves straight to that file so large downloads use almost no memory."""
     for n in range(tries):
         wait = _last.get(key, 0) + gap - time.time()
         if wait > 0:
@@ -69,6 +71,11 @@ def http(url, headers, gap, key, tries=6, data=None):
         try:
             req = urllib.request.Request(url, data=data, headers={**headers, "Accept-Encoding": "gzip"})
             with urllib.request.urlopen(req, timeout=90) as r:
+                if to:
+                    src = gzip.GzipFile(fileobj=r) if r.headers.get("Content-Encoding") == "gzip" else r
+                    with open(to, "wb") as f:
+                        shutil.copyfileobj(src, f, 1 << 16)
+                    return b""
                 raw = r.read()
                 return gzip.decompress(raw) if r.headers.get("Content-Encoding") == "gzip" else raw
         except urllib.error.HTTPError as e:
@@ -81,7 +88,7 @@ def http(url, headers, gap, key, tries=6, data=None):
                 raise
             if n == tries - 1:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, zlib.error):
+        except (urllib.error.URLError, OSError, EOFError, zlib.error, http_client.HTTPException):
             if n == tries - 1:
                 raise
         time.sleep(min(60, 3 * 2 ** n))
@@ -102,8 +109,8 @@ def alpaca(url, cfg, **q):
     return json.loads(http(url + "?" + urllib.parse.urlencode(q), h, 0.6, "alpaca"))
 
 
-def sec(url, cfg, tries=6):
-    return http(url, {"User-Agent": "SwingScout personal research " + cfg["email"]}, 0.15, "sec", tries)
+def sec(url, cfg, tries=6, to=None):
+    return http(url, {"User-Agent": "SwingScout personal research " + cfg["email"]}, 0.15, "sec", tries, to=to)
 
 
 def db():
@@ -193,18 +200,17 @@ def fetch_list(c, cfg):
             if len(n) > 3:
                 want[n].append(a["symbol"])
     hits = collections.defaultdict(set)
-    txt = sec("https://www.sec.gov/Archives/edgar/cik-lookup-data.txt", cfg) or b""
-    pos = 0
-    while pos < len(txt):
-        end = txt.find(b"\n", pos)
-        end = len(txt) if end < 0 else end
-        m = re.match(r"(.+):(\d{10}):", txt[pos:end].decode("latin-1").strip())
-        pos = end + 1
-        if m:
-            n = norm(m[1])
-            if n in want:
-                hits[n].add(int(m[2]))
-    del txt
+    tmp = os.path.join(HOME, "names.tmp")
+    sec("https://www.sec.gov/Archives/edgar/cik-lookup-data.txt", cfg, to=tmp)
+    if os.path.exists(tmp):
+        with open(tmp, encoding="latin-1") as fh:
+            for row in fh:
+                m = re.match(r"(.+):(\d{10}):", row)
+                if m:
+                    n = norm(m[1])
+                    if n in want:
+                        hits[n].add(int(m[2]))
+        os.remove(tmp)
     found = 0
     for n, syms in want.items():
         ids = hits.get(n, set())
@@ -813,12 +819,27 @@ def market_up(spy):
 
 
 # ---------------------------------------------------------------- backtest
+class Results:
+    """Hundreds of thousands of outcomes in a few MB. Loops like a list of dicts."""
+    KEYS = ("d", "win", "loss", "ret", "ex")
+    def __init__(self):
+        self.a = array.array("f")
+
+    def append(self, o):
+        self.a.extend(float(o[k]) for k in self.KEYS)
+
+    def __iter__(self):
+        for i in range(0, len(self.a), 5):
+            yield dict(zip(self.KEYS, self.a[i:i + 5]))
+
+
 def summary(x):
-    if not x:
-        return dict(n=0)
-    share = lambda k: sum(r[k] for r in x) / len(x)
-    return dict(n=len(x), win=share("win"), loss=share("loss"), typical=st.median(r["ret"] for r in x),
-                average=share("ret"), ex=share("ex"))
+    rets, win, loss, ex = array.array("f"), 0, 0, 0.0
+    for r in x:
+        rets.append(r["ret"]); win += r["win"]; loss += r["loss"]; ex += r["ex"]
+    n = len(rets)
+    return dict(n=n, win=win / n, loss=loss / n, typical=st.median(rets), average=sum(rets) / n,
+                ex=ex / n) if n else dict(n=0)
 
 
 def exit_stats(x, k):
@@ -827,12 +848,10 @@ def exit_stats(x, k):
 
 
 def verdict(full, base, cut):
-    f = [[r for r in full if (r["d"] < cut) == b] for b in (True, False)]
-    b = [[r for r in base if (r["d"] < cut) == b] for b in (True, False)]
-    if any(len(x) < 30 for x in f) or not all(b):
+    f, b = ([summary(r for r in x if (r["d"] < cut) == early) for early in (True, False)] for x in (full, base))
+    if any(x["n"] < 30 for x in f) or not all(x["n"] for x in b):
         return "few"
-    return "pass" if all(summary(x)["win"] >= 1.5 * summary(y)["win"] and summary(x)["ex"] > 0
-                         for x, y in zip(f, b)) else "fail"
+    return "pass" if all(x["win"] >= 1.5 * y["win"] and x["ex"] > 0 for x, y in zip(f, b)) else "fail"
 
 
 def backtest(c, cfg):
@@ -840,8 +859,7 @@ def backtest(c, cfg):
     spy, iwm, stocks = load(c)
     last_day, spy_c = iwm["d"][-1], dict(zip(spy["d"], spy["c"]))
     groups, up = Groups(spy), market_up(spy)
-    base, brk, cand, used = [], [], [], 0
-    slim = lambda o: {k: o[k] for k in ("d", "win", "loss", "ret", "ex")}
+    base, brk, cand, used = Results(), Results(), [], 0
     for i, (sym, name, cik, act, p, facts, sic, ind) in enumerate(stocks()):
         step(c, "Backtest: checked %d stocks" % i, False)
         groups.add(sic, p)
@@ -851,10 +869,10 @@ def backtest(c, cfg):
             common = all(ck[k] for k in COMMON)
             o = outcome(p, t, iwm, last_day) if info["sample"] or ck["breakout"] else None
             if info["sample"] and o:
-                base.append(slim(o))
+                base.append(o)
             if ck["breakout"] and t >= free:
                 free = t + R["cooldown"]
-                if o: brk.append(slim(o))
+                if o: brk.append(o)
             if common:
                 cand.append(dict(sym=sym, name=name, cik=cik, sic=sic, t=t, d=p["d"][t], price=p["raw"][t],
                                  jump=ck["jump"], cap=info["cap"], growth=info["growth"], o=o))
@@ -880,7 +898,7 @@ def backtest(c, cfg):
     c.commit()
     cut = day(SPLIT_DATE)
     spans = {"all": lambda r: True, "before": lambda r: r["d"] < cut, "after": lambda r: r["d"] >= cut}
-    by = lambda x: {k: summary([r for r in x if f(r)]) for k, f in spans.items()}
+    by = lambda x: {k: summary(r for r in x if f(r)) for k, f in spans.items()}
     res = dict(when=time.time(), through=last_day, companies=used, base=by(base), breakout=by(brk),
                list=get(c, "list", {}), news_ok=news_ok, split=SPLIT_DATE[:4], candidates=len(cand), versions={})
     for v, x in full.items():

@@ -13,8 +13,8 @@ if [ ! -f $SVC/swingscout.service ]; then
   mem=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
   disk=$(df -Pm /var/lib | awk 'NR==2{print $4}')
   echo "Free memory: ${mem} MB. Free disk: ${disk} MB."
-  if [ "$mem" -lt 600 ] || [ "$disk" -lt 4000 ]; then
-    echo "This needs about 600 MB of free memory and 4 GB of free disk."
+  if [ "$mem" -lt 420 ] || [ "$disk" -lt 4000 ]; then
+    echo "This needs about 420 MB of free memory and 4 GB of free disk."
     echo "Stopping here so Stock Scout is not slowed down. Nothing was installed."; exit 1
   fi
   PORT=""
@@ -47,7 +47,9 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 WorkingDirectory=$DATA
 Nice=10
 CPUWeight=20
-MemoryMax=900M
+MemoryHigh=300M
+MemoryMax=350M
+IOWeight=20
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
