@@ -48,3 +48,9 @@ Run `sudo bash connect.sh undo` first if you used it.
 
     sudo systemctl disable --now swingscout swingscout-nightly.timer
     sudo rm -rf /opt/swingscout /var/lib/swingscout /etc/systemd/system/swingscout*
+
+## Check the results
+
+Read-only. Prints results and headlines, never keys.
+
+    sudo runuser -u swingscout -- env SWING_HOME=/var/lib/swingscout python3 - < check.py

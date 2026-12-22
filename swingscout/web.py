@@ -184,7 +184,8 @@ def stock(r, hit):
     i = r["insiders"]
     if i["people"]:
         o.append("<li>%d insider%s bought $%s in 6 months%s</li>" % (i["people"], "" if i["people"] == 1 else "s",
-                 format(round(i["total"]), ","), "" if i["buying"] else " (too little to count)"))
+                 format(round(i["total"]), ","), "" if i["buying"] else " (one director alone does not count)"
+                 if i["people"] == 1 and i["total"] >= E.R["insider_solo"] else " (too little to count)"))
     if r.get("strong") is not None:
         o.append("<li>Its industry is %s the S&amp;P 500%s</li>" % ("beating" if r["strong"] else "trailing",
                  " (%s)" % e(r["ind"]) if r["ind"] else ""))

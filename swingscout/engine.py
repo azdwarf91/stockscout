@@ -603,7 +603,8 @@ def context(c, cfg, sym, cik, d, live=False):
     total = sum(people.values())
     buying = (len(people) >= 2 and total >= R["insider_total"]) or \
              any(v >= R["insider_solo"] and titles[o] != "Director" for o, v in people.items())
-    newest = lambda x: sorted(x, key=lambda z: -z[1])
+    # The same event often arrives twice; show it once.
+    newest = lambda x: sorted({tuple(z[:3]): z for z in x}.values(), key=lambda z: -z[1])
     return dict(good=newest(good), bad=newest(bad), news_ok=news_ok, insiders=dict(
         buying=buying, people=len(people), total=total,
         top=[[o, titles[o], v] for o, v in sorted(people.items(), key=lambda z: -z[1])[:3]]))
