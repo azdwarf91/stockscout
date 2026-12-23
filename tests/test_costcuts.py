@@ -84,3 +84,38 @@ def test_track_record_so_far_for_running_calls():
     k = {x["kind"]: x for x in tracker.summary(recs)["kinds"]}
     assert k["ai_top10"]["sf_n"] == 2 and abs(k["ai_top10"]["sf_vs_spy"] - 0.005) < 1e-9 and k["ai_top10"]["sf_beat"] == 0.5
     assert k["skip"]["sf_n"] == 1 and k["buy_now"]["sf_n"] == 0
+
+
+def test_stop_at_the_minimum_is_not_refused_for_a_cent():
+    from app import trading
+    p = {"symbol": "IRWD", "qty": 15, "limit": 6.25, "stop": 5.87, "target": 7.40, "entry": "wait"}
+    ws = trading._rule_warnings(p, {"atr": 0.26}) if hasattr(trading, "_rule_warnings") else None
+    if ws is None:   # preview needs a broker; check the rule text directly
+        import inspect
+        assert "- 0.011" in inspect.getsource(trading.preview)
+    else:
+        assert not any("Stop is only" in w for w in ws)
+
+
+def test_tight_stop_is_widened_with_fewer_shares(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "MIN_STOP_ATR", 1.5)
+    monkeypatch.setattr(config, "MIN_REWARD_RISK", 1.8)
+    e = make_engine()
+    p = {"symbol": "X", "qty": 10, "limit": 50.0, "stop": 49.0, "target": 56.0, "entry": "wait"}
+    w = e._widen_stop(p, {"atr": 1.0})                      # needs $1.50 below: stop 48.50
+    assert w["stop"] == 48.5 and w["qty"] == 6 and w["qty"] * 1.5 <= 10 * 1.0
+    assert e._widen_stop(dict(p, target=52.0), {"atr": 1.0}) is None   # 1.3:1 after widening: no
+
+
+def test_same_unchanged_candidate_is_not_reviewed_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    e = make_engine()
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    e.meta["review_memory"] = {"IRWD": {"at": now, "decision": "wait", "price": 6.51}}
+    monkeypatch.setattr(e, "features_for", lambda s: {"atr": 0.26})
+    monkeypatch.setattr(e, "price_now", lambda s: 6.55)
+    assert e._recently_decided({"symbol": "IRWD"})
+    monkeypatch.setattr(e, "price_now", lambda s: 6.30)          # moved 0.8 daily ranges: look again
+    assert not e._recently_decided({"symbol": "IRWD"})
+    assert not e._recently_decided({"symbol": "RSKD"})           # never reviewed

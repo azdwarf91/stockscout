@@ -192,7 +192,8 @@ def preview(broker, params, context=None):
     if not n["stop"]:
         warnings.append("No stop-loss: nothing will limit your loss if it drops.")
     atr = context.get("atr")
-    if n["stop"] and n["limit"] and atr and n["limit"] - n["stop"] < config.MIN_STOP_ATR * atr:
+    # a cent of slack: prices round to the cent, so "exactly 1.5x" can come out a cent short
+    if n["stop"] and n["limit"] and atr and n["limit"] - n["stop"] < config.MIN_STOP_ATR * atr - 0.011:
         warnings.append(f"Stop is only ${n['limit'] - n['stop']:.2f} below your buy price, about "
                         f"{(n['limit'] - n['stop']) / atr:.1f}x this stock's normal daily range (${atr:.2f}). "
                         f"Ordinary swings often hit stops this close; Stock Scout uses at least "

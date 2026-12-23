@@ -595,8 +595,9 @@ class Engine:
         Over the monthly AI budget only a stock that fits right now, or an order about to expire, counts."""
         today = dt.datetime.now(ET).date()
         last = self.meta.get("last_full_review") or {}
-        if items:
-            return f"{', '.join(i['symbol'] for i in items[:3])} fit{'s' if len(items) == 1 else ''} the account"
+        fresh = [i for i in items if not self._recently_decided(i)]
+        if fresh:
+            return f"{', '.join(i['symbol'] for i in fresh[:3])} fit{'s' if len(fresh) == 1 else ''} the account"
         for w in waiting:
             try:
                 until = dt.date.fromisoformat(str(w.get("until"))[:10])
@@ -616,6 +617,28 @@ class Engine:
         if waiting and self._market_days_since(last.get("at")) >= config.REVIEW_EVERY_DAYS:
             return f"waiting orders haven't been reviewed for {config.REVIEW_EVERY_DAYS}+ market days"
         return None
+
+    def _recently_decided(self, item):
+        """Claude decided on this stock in the last 2 market days and its price hasn't moved more than
+        half a daily range since: asking again would cost money for the same answer."""
+        prev = (self.meta.get("review_memory") or {}).get(item["symbol"])
+        if not prev or self._market_days_since(prev.get("at")) > 2:
+            return False
+        price = self.price_now(item["symbol"]) or item.get("entry")
+        atr = (self.features_for(item["symbol"]) or {}).get("atr")
+        if not (price and atr and prev.get("price")):
+            return False
+        return abs(price - prev["price"]) < 0.5 * atr
+
+    def _remember_decisions(self, stocks, at):
+        mem = self.meta.setdefault("review_memory", {})
+        for s in stocks or []:
+            sym = s.get("symbol")
+            if sym:
+                mem[sym] = {"at": at, "decision": s.get("decision"), "price": self.price_now(sym)}
+        for k in [k for k, v in mem.items() if self._market_days_since(v.get("at")) > 5]:
+            mem.pop(k, None)
+        self._save_json("meta.json", self.meta)
 
     def run_plan_review(self, slot, picks, today):
         """Deep review of the stocks in the Buy plan (what the account can actually afford)."""
@@ -699,6 +722,10 @@ class Engine:
                   "at": at, "date": today, "slot": slot, "model": res["model"]}
         self._publish(plan_review=res, top_pick=tp)
         self._status(last_top_pick=at)
+        try:
+            self._remember_decisions(res.get("stocks"), at)
+        except Exception as e:
+            log.info("review memory: %s", e)
         item_by = {i["symbol"]: i for i in reviewing}
         kind_of = {"buy_now": "buy_now", "wait": "wait", "skip": "skip"}
         self._track([dict(symbol=x["symbol"], kind=kind_of.get(x["decision"]),
@@ -759,6 +786,12 @@ class Engine:
             ctx = self.trade_context(sym)
             pv = trading.preview(self.alpaca, params, ctx)
             bad = pv["errors"] + [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
+            if bad and all("Stop is only" in b for b in bad):
+                wider = self._widen_stop(params, ctx)
+                if wider:
+                    params = wider
+                    pv = trading.preview(self.alpaca, params, ctx)
+                    bad = pv["errors"] + [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
             if params["entry"] == "wait" and config.ARM_ORDERS and not self._near_limit(sym, params["limit"]):
                 # hold it here; its cash stays in the core fund until the price comes close
                 bad = [e for e in bad if "buying power" not in e]
@@ -946,6 +979,25 @@ class Engine:
         price = self.price_now(sym)
         pct = config.ARM_PCT if pct is None else pct
         return bool(price) and price <= float(limit) * (1 + pct / 100)
+
+    def _widen_stop(self, params, ctx):
+        """Claude's stop is tighter than the 1.5x daily-range minimum: move it to the minimum and buy fewer
+        shares so the dollars at risk don't grow. Only if the trade still meets the reward:risk rule."""
+        import math
+        atr = (ctx or {}).get("atr")
+        lim, stop, tgt, qty = params["limit"], params["stop"], params.get("target"), int(params["qty"])
+        if not atr or not tgt:
+            return None
+        new_stop = math.floor((lim - config.MIN_STOP_ATR * atr) * 100) / 100
+        if new_stop <= 0 or new_stop >= stop:
+            return None
+        new_qty = int(qty * (lim - stop) / (lim - new_stop))
+        if new_qty < 1 or (tgt - lim) / (lim - new_stop) < config.MIN_REWARD_RISK:
+            return None
+        trading.log_event("stop_widened", params["symbol"], {"stop": stop, "new_stop": new_stop, "qty": qty,
+                                                             "new_qty": new_qty},
+                          result="stop moved to the 1.5x daily-range minimum; fewer shares, same risk")
+        return dict(params, stop=new_stop, qty=new_qty)
 
     def _stale_order(self, sym, limit, expires, today):
         """A pullback order far above its limit with little time left almost never fills."""
@@ -1668,6 +1720,16 @@ class Engine:
                 self.manage_exits(is_open)
             except Exception as e:
                 self._error("exit manager", e)
+            try:
+                # after a restart on a market day: place today's approved orders that were skipped earlier
+                if is_open and not getattr(self, "_auto_retry_done", False):
+                    self._auto_retry_done = True
+                    rv = self.state.get("plan_review") or {}
+                    today_s = now_utc().astimezone(ET).date().isoformat()
+                    if rv.get("date") == today_s:
+                        self.auto_place(today_s)
+            except Exception as e:
+                self._error("automatic buy orders", e)
             try:
                 if self._minutes_since("last_armed_check") >= config.SCAN_MINUTES:
                     self.meta["last_armed_check"] = iso(now_utc())
