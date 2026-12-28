@@ -76,6 +76,8 @@ def record(entries, today=None, spy_price=None, regime=None):
                  "target": _num(e.get("target")), "status": "open"}
             if e.get("features"):
                 r["features"] = e["features"]
+            if e.get("model"):
+                r["model"] = e["model"]
             if kind == "wait":
                 wl = _num(e.get("wait_limit"))
                 if not wl:
@@ -225,7 +227,16 @@ BREAKDOWN = [
     ("Claude's buy calls in a market caution", ("buy_now", "wait"), "regime", "caution"),
     ("AI top 10 in a market uptrend", ("ai_top10",), "regime", "uptrend"),
     ("AI top 10 in a market caution", ("ai_top10",), "regime", "caution"),
+    ("Claude's buy calls, Opus review (Dec)", ("buy_now", "wait"), "model", "opus"),
+    ("Claude's buy calls, Sonnet review (from Jan)", ("buy_now", "wait"), "model", "sonnet"),
+    ("Claude said SKIP, Opus review (Dec)", ("skip",), "model", "opus"),
+    ("Claude said SKIP, Sonnet review (from Jan)", ("skip",), "model", "sonnet"),
 ]
+
+
+def _model_band(r):
+    m = r.get("model") or ("opus" if r["kind"] in ("buy_now", "wait", "skip") and r["date"] < "2027-01-01" else "")
+    return "opus" if "opus" in m else "sonnet" if "sonnet" in m else None
 
 
 def breakdown(recs):
@@ -234,7 +245,8 @@ def breakdown(recs):
     out = []
     for label, kinds, field, val in BREAKDOWN:
         rs = [r for r in recs if r["kind"] in kinds and r["status"] != "expired"
-              and (_conv_band(r.get("conviction")) if field == "conv" else r.get("regime")) == val]
+              and (_conv_band(r.get("conviction")) if field == "conv" else
+                   _model_band(r) if field == "model" else r.get("regime")) == val]
         if not rs:
             continue
         done = [r for r in rs if r["status"] == "done" and r.get("vs_spy") is not None]

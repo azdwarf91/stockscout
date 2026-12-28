@@ -75,6 +75,22 @@ DATA_DIR = _s("DATA_DIR", "/data")
 
 # --- Top Pick (deep review, one stock to buy) ---
 TOP_PICK_MODEL = _s("TOP_PICK_MODEL", "claude-opus-5-5")
+# From this date the morning Buy plan review uses this model instead (cost: about half). December's
+# calls are Opus, January's Sonnet, so the track record can compare the two. Format "YYYY-MM-DD:model";
+# empty to keep TOP_PICK_MODEL.
+REVIEW_MODEL_SWITCH = os.environ.get("REVIEW_MODEL_SWITCH", "2027-01-01:claude-sonnet-5-5")
+
+
+def review_model(today=None):
+    import datetime as _dt
+    try:
+        day, model = REVIEW_MODEL_SWITCH.split(":", 1)
+        today = today or _dt.date.today()
+        if model and today >= _dt.date.fromisoformat(day):
+            return model
+    except ValueError:
+        pass
+    return TOP_PICK_MODEL
 TOP_PICK_TIMES_ET = [t.strip() for t in _s("TOP_PICK_TIMES_ET", "10:30").split(",") if t.strip()]  # 7:30am PT
 TOP_PICK_MAX_PER_DAY = _i("TOP_PICK_MAX_PER_DAY", 4)   # plan reviews per day (scheduled + button)
 TOP_PICK_WEB_SEARCH = _s("TOP_PICK_WEB_SEARCH", "true").lower() in ("1", "true", "yes")

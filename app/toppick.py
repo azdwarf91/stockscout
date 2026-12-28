@@ -169,7 +169,7 @@ def run(picks, deep, spy_out, market_note, runner=None, regime=None):
     if config.TOP_PICK_WEB_SEARCH:
         tools = [{"type": config.WEB_SEARCH_TOOL, "name": "web_search",
                   "max_uses": config.WEB_SEARCH_MAX_USES}]
-    text, usage, meta = runner(SYSTEM, user, max_tokens=8000, model=config.TOP_PICK_MODEL,
+    text, usage, meta = runner(SYSTEM, user, max_tokens=8000, model=config.review_model(),
                                tools=tools, return_meta=True)
     data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL)
     by_sym = {p["symbol"]: p for p in picks}
@@ -181,7 +181,7 @@ def run(picks, deep, spy_out, market_note, runner=None, regime=None):
               "horizon": data.get("horizon", ""), "web_findings": data.get("web_findings", ""),
               "no_buy_reason": data.get("no_buy_reason", ""),
               "sources": meta.get("citations", [])[:8], "searches": meta.get("queries", []),
-              "usage": usage, "model": config.TOP_PICK_MODEL}
+              "usage": usage, "model": config.review_model()}
     try:
         result["conviction"] = max(1, min(5, int(data.get("conviction") or 3)))
     except (TypeError, ValueError):
@@ -364,7 +364,7 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
         "{min_atr}", f"{config.MIN_STOP_ATR:g}")
     text, usage, meta = runner(system, "Buy plan (prices ~15 minutes delayed):\n" +
                                json.dumps(payload, separators=(",", ":"), default=str),
-                               max_tokens=10000, model=model or config.TOP_PICK_MODEL, tools=tools, return_meta=True)
+                               max_tokens=10000, model=model or config.review_model(), tools=tools, return_meta=True)
     data = clients.parse_json(text, runner=runner, model=config.LIGHT_REVIEW_MODEL, require="stocks")
     by_item = {it["symbol"]: it for it in items}
     stocks = []
@@ -439,4 +439,4 @@ def run_plan(items, picks_by_sym, deep, spy_out, market_note, runner=None, regim
     if not stocks and not wdec and items:
         raise ValueError("plan review returned no usable stocks")
     return {"summary": data.get("summary", ""), "stocks": stocks, "waiting_decisions": wdec, "sources": meta.get("citations", [])[:10],
-            "searches": meta.get("queries", []), "usage": usage, "model": model or config.TOP_PICK_MODEL}
+            "searches": meta.get("queries", []), "usage": usage, "model": model or config.review_model()}

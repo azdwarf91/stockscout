@@ -119,3 +119,15 @@ def test_same_unchanged_candidate_is_not_reviewed_again(monkeypatch, tmp_path):
     monkeypatch.setattr(e, "price_now", lambda s: 6.30)          # moved 0.8 daily ranges: look again
     assert not e._recently_decided({"symbol": "IRWD"})
     assert not e._recently_decided({"symbol": "RSKD"})           # never reviewed
+
+
+def test_review_model_switches_in_january(monkeypatch):
+    monkeypatch.setattr(config, "TOP_PICK_MODEL", "claude-opus-5-5")
+    monkeypatch.setattr(config, "REVIEW_MODEL_SWITCH", "2027-01-01:claude-sonnet-5-5")
+    assert config.review_model(dt.date(2026, 12, 31)) == "claude-opus-5-5"
+    assert config.review_model(dt.date(2027, 1, 4)) == "claude-sonnet-5-5"
+    from app import tracker
+    recs = [{"kind": "skip", "date": "2026-12-22", "status": "open", "symbol": "A"},
+            {"kind": "buy_now", "date": "2027-01-05", "status": "open", "symbol": "B", "model": "claude-sonnet-5-5"}]
+    labels = [b["label"] for b in tracker.breakdown(recs)]
+    assert "Claude said SKIP, Opus review (Dec)" in labels and "Claude's buy calls, Sonnet review (from Jan)" in labels

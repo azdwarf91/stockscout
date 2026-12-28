@@ -735,7 +735,7 @@ class Engine:
                           target=(x.get("plan") or {}).get("target") or item_by.get(x["symbol"], {}).get("target"),
                           wait_limit=x.get("wait_limit"), wait_until=x.get("wait_until"),
                           conviction=x.get("conviction") or (by_sym.get(x["symbol"]) or {}).get("conviction"),
-                          headline=x.get("headline"))
+                          headline=x.get("headline"), model=res.get("model"))
                      for x in res["stocks"]])
         buys = [x["symbol"] for x in res["stocks"] if x["decision"] == "buy_now"]
         waits = [x["symbol"] for x in res["stocks"] if x["decision"] == "wait"]
@@ -1656,7 +1656,7 @@ class Engine:
                      armed_missed=(self.meta.get("armed_missed") or [])[-20:],
                      armed_sent=len(self.meta.get("armed_sent") or []), ai_minutes=config.AI_REFRESH_MINUTES,
                      ai_enabled=bool(config.ANTHROPIC_API_KEY),
-                     top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.TOP_PICK_MODEL,
+                     top_pick_times=config.TOP_PICK_TIMES_ET, top_pick_model=config.review_model(),
                      web_search=config.TOP_PICK_WEB_SEARCH, reviews_max=config.TOP_PICK_MAX_PER_DAY,
                      reviews_today=(self.meta.get("top_pick_runs") or {}).get(
                          dt.datetime.now(ET).date().isoformat(), 0))
