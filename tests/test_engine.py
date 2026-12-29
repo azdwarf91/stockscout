@@ -700,3 +700,28 @@ def test_armed_order_waits_for_room_and_stale_orders_are_dropped(monkeypatch, tm
     assert not e._stale_order("SLDE", 25.1, "2026-12-29", today)        # time left
     monkeypatch.setattr(e, "price_now", lambda s: 26.5)
     assert not e._stale_order("SLDE", 25.1, "2026-12-24", today)        # close enough
+
+
+def test_auto_place_takes_another_pass_after_arming(monkeypatch, tmp_path):
+    import app.engine as eng
+    from app import config, trading
+    e = make_engine()
+    for k, v in {"AUTO_BUY": True, "TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "TRADING_MODE": "paper",
+                 "ARM_ORDERS": True, "ARM_PCT": 2.0, "AUTO_BUY_MAX_PER_DAY": 3, "DATA_DIR": str(tmp_path)}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(e, "_save_json", lambda *a: None)
+    rv = lambda lim: {"decision": "wait", "wait_limit": lim, "wait_until": "2027-01-04"}
+    tenb = {"symbol": "TENB", "shares": 1, "entry": 58.0, "stop": 51.22, "target": 68.04, "review": rv(56.5)}
+    cmbt = {"symbol": "CMBT", "shares": 3, "entry": 21.0, "stop": 19.88, "target": 23.67, "review": rv(20.95)}
+    calls = []
+    def plan(pf, st, pr):                    # CMBT only fits once TENB is armed (armed reserve nothing)
+        calls.append(1)
+        return {"items": [tenb] if not trading.load_armed() else [cmbt]}
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": []})
+    monkeypatch.setattr(eng.sizing, "buy_plan", plan)
+    monkeypatch.setattr(eng.trading, "preview", lambda b, p, c: {"ok": True, "errors": [], "warnings": [], "numbers": {}})
+    monkeypatch.setattr(eng.exits, "remember_plan", lambda s, c: None)
+    monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
+    monkeypatch.setattr(e, "price_now", lambda s: {"TENB": 59.3, "CMBT": 21.55}[s])
+    assert e.auto_place("2026-12-29") == ["TENB", "CMBT"]
+    assert e.meta["auto_buys"]["2026-12-29"] == ["TENB", "CMBT"] and len(calls) == 3

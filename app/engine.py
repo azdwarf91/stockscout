@@ -761,17 +761,35 @@ class Engine:
         if config.TRADING_MODE != "paper" and not config.AUTO_BUY_LIVE:
             log.info("automatic buys: live account and AUTO_BUY_LIVE is off")
             return []
-        pf = trading.portfolio(self.alpaca)
-        plan = sizing.buy_plan(pf, self.get_state(), self.profiles)
-        if plan.get("paused"):
-            return []
         done_today = (self.meta.get("auto_buys") or {}).get(today, [])
-        placed, notes = [], []
+        placed, notes, tried = [], [], set()
+        # armed orders reserve nothing, so arming one can make room for the next stock: re-size the plan
+        # and go again until a pass places nothing new
+        for _pass in range(3):
+            pf = trading.portfolio(self.alpaca)
+            plan = sizing.buy_plan(pf, self.get_state(), self.profiles)
+            if plan.get("paused"):
+                break
+            n_before = len(placed)
+            self._auto_pass(plan, today, done_today, placed, notes, tried)
+            if len(placed) == n_before:
+                break
+        if placed:
+            self.meta["auto_buys"] = {today: list(done_today) + placed}
+            self._save_json("meta.json", self.meta)
+        if notes:
+            alerts.send("Automatic orders: some skipped", "\n".join(notes), priority="low", tags=["warning"])
+        log.info("automatic buys: placed %s; %s", placed, notes)
+        return placed
+
+    def _auto_pass(self, plan, today, done_today, placed, notes, tried):
         for i in plan["items"]:
             rv = i.get("review") or {}
             sym = i["symbol"]
-            if rv.get("rule") or rv.get("decision") not in ("buy_now", "wait") or sym in done_today:
+            if rv.get("rule") or rv.get("decision") not in ("buy_now", "wait") or sym in done_today \
+                    or sym in tried or sym in placed:
                 continue
+            tried.add(sym)
             if len(done_today) + len(placed) >= config.AUTO_BUY_MAX_PER_DAY:
                 notes.append(f"{sym}: daily limit of {config.AUTO_BUY_MAX_PER_DAY} automatic orders reached")
                 break
@@ -829,14 +847,6 @@ class Engine:
                         f"{alerts.money(params['target'])}. Risk {alerts.money(n.get('risk') or 0)}. Placed automatically "
                         "from Claude's review; cancel it on the site if you disagree.", tags=["shopping_cart"])
             placed.append(sym)
-        if placed:
-            ab = self.meta.setdefault("auto_buys", {})
-            self.meta["auto_buys"] = {today: ab.get(today, []) + placed}
-            self._save_json("meta.json", self.meta)
-        if notes:
-            alerts.send("Automatic orders: some skipped", "\n".join(notes), priority="low", tags=["warning"])
-        log.info("automatic buys: placed %s; %s", placed, notes)
-        return placed
 
     def top_pick_due(self, is_open):
         if self.force_top_pick:
