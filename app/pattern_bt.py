@@ -3,8 +3,8 @@
 A sensible winner: over the next 21 trading days it gains GOOD_MIN to GOOD_MAX, and its close never
 falls more than MAX_DIP below the buy price (a normal stop would not have been hit).
 
-Every week, for every eligible stock, it records about 20 facts known that day (recent returns,
-trend, distance from highs, volatility, volume, market mood), each as a percentile rank against
+Every week, for every eligible stock, it records 30 facts known that day (recent returns,
+SMA/EMA trend, RSI, MACD, Bollinger, ATR, ADX, Stochastic, OBV, distance from highs, volume, market mood), each as a percentile rank against
 the other stocks that day. Then:
 
   1. Profile: how winners differed from everything else, and whether each pattern held in both the
@@ -44,7 +44,13 @@ FEATURES = [
     ("dvchg", "Volume last 20 days vs last 60"), ("dd63", "Deepest drop in last 3 months"),
     ("updays", "Share of up days, last month"), ("smooth", "Smoothness of 3-month rise"),
     ("pull", "Pullback from 1-month high"),
+    # classic indicators
+    ("rsi", "RSI 14 (Wilder/RMA)"), ("macdh", "MACD histogram (12/26/9)"), ("macd", "MACD line vs price"),
+    ("ema9_21", "EMA 9 vs EMA 21"), ("ema20", "Price vs EMA 20"), ("bbpct", "Bollinger %B (20, 2)"),
+    ("bbw", "Bollinger band width (squeeze)"), ("atr", "ATR 14 as % of price"), ("adx", "ADX 14 (trend strength)"),
+    ("di", "+DI minus -DI (trend direction)"), ("stoch", "Stochastic %K 14"), ("obv", "OBV trend, 20 days"),
 ]
+WARM = 150         # days of history used to warm up the EMA/RMA-based indicators
 MARKET = [("spy21", "S&P 500 return, last month"), ("spy200", "S&P 500 vs its 200-day average")]
 
 
@@ -59,7 +65,69 @@ def _rank(x):
     return out
 
 
-def features_at(t, C, Cf, DV, spy):
+def _ema(x, span, wilder=False):
+    """EMA along time of a (stocks x days) window; Wilder's RMA when wilder=True. NaNs keep the last value."""
+    a = 1 / span if wilder else 2 / (span + 1)
+    e = x[:, 0].copy()
+    for k in range(1, x.shape[1]):
+        v = x[:, k]
+        e = np.where(np.isnan(e), v, np.where(np.isnan(v), e, e + a * (v - e)))
+    return e
+
+
+def _ema_series(x, span):
+    a = 2 / (span + 1)
+    out = np.empty_like(x)
+    e = x[:, 0].copy()
+    out[:, 0] = e
+    for k in range(1, x.shape[1]):
+        v = x[:, k]
+        e = np.where(np.isnan(e), v, np.where(np.isnan(v), e, e + a * (v - e)))
+        out[:, k] = e
+    return out
+
+
+def indicators_at(t, Cf, Hf, Lf, DV):
+    """RSI, MACD, EMAs, Bollinger, ATR, ADX, Stochastic and OBV at the close of day t (past data only)."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return _indicators(t, Cf, Hf, Lf, DV)
+
+
+def _indicators(t, Cf, Hf, Lf, DV):
+    c = Cf[:, t - WARM:t + 1].astype(float)
+    h = Hf[:, t - WARM:t + 1].astype(float)
+    lo = Lf[:, t - WARM:t + 1].astype(float)
+    dv = DV[:, t - WARM:t + 1].astype(float)
+    p = c[:, -1]
+    d = np.diff(c, axis=1)
+    up, dn = _ema(np.fmax(d, 0), 14, True), _ema(np.fmax(-d, 0), 14, True)
+    rsi = 100 - 100 / (1 + up / dn)
+    macd_s = _ema_series(c, 12) - _ema_series(c, 26)
+    signal = _ema(macd_s, 9)
+    sma20, sd20 = np.mean(c[:, -20:], axis=1), np.std(c[:, -20:], axis=1)
+    pc = c[:, :-1]
+    tr = np.fmax(h[:, 1:] - lo[:, 1:], np.fmax(np.abs(h[:, 1:] - pc), np.abs(lo[:, 1:] - pc)))
+    atr = _ema(tr, 14, True)
+    upm, dnm = h[:, 1:] - h[:, :-1], lo[:, :-1] - lo[:, 1:]
+    pdm = np.where((upm > dnm) & (upm > 0), upm, 0.0)
+    ndm = np.where((dnm > upm) & (dnm > 0), dnm, 0.0)
+    atr_s = _ema_series(tr, 27)          # Wilder 14 == EMA span 27
+    pdi = 100 * _ema_series(pdm, 27) / atr_s
+    ndi = 100 * _ema_series(ndm, 27) / atr_s
+    dx = 100 * np.abs(pdi - ndi) / (pdi + ndi)
+    adx = _ema(dx[:, 20:], 14, True)
+    hh, ll = np.max(h[:, -14:], axis=1), np.min(lo[:, -14:], axis=1)
+    sgn = np.sign(d[:, -20:])
+    return {
+        "rsi": rsi, "macdh": (macd_s[:, -1] - signal) / p, "macd": macd_s[:, -1] / p,
+        "ema9_21": _ema(c, 9) / _ema(c, 21) - 1, "ema20": p / _ema(c, 20) - 1,
+        "bbpct": (p - (sma20 - 2 * sd20)) / (4 * sd20), "bbw": 4 * sd20 / sma20, "atr": atr / p,
+        "adx": adx, "di": pdi[:, -1] - ndi[:, -1], "stoch": (p - ll) / (hh - ll),
+        "obv": np.nansum(sgn * dv[:, -20:], axis=1) / np.nansum(dv[:, -20:], axis=1),
+    }
+
+
+def features_at(t, C, Cf, DV, spy, Hf=None, Lf=None):
     """Facts known at the close of day t, for every stock, plus which stocks are eligible."""
     with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -89,6 +157,7 @@ def features_at(t, C, Cf, DV, spy):
         }
         raw["volchg"] = raw["vol21"] / raw["vol63"]
         raw["dvchg"] = adv / adv60
+        raw.update(indicators_at(t, Cf, Cf if Hf is None else Hf, Cf if Lf is None else Lf, DV))
         spy21 = spy[t] / spy[t - 21] - 1
         spy200 = spy[t] / np.mean(spy[t - 199:t + 1]) - 1
     X = np.full((C.shape[0], len(FEATURES)), np.nan, np.float32)
@@ -110,15 +179,29 @@ def outcome(t, Cf):
     return fwd, good
 
 
+def _aligned(data, syms, dates, key):
+    from .momentum_bt import _ffill
+    T = len(dates)
+    M = np.full((len(syms), T), np.nan, np.float32)
+    for j, s in enumerate(syms):
+        b = data[s]
+        idx = np.searchsorted(dates, b["d"])
+        ok = idx < T
+        ok[ok] = dates[idx[ok]] == b["d"][ok]
+        M[j, idx[ok]] = b[key][ok]
+    return _ffill(M)
+
+
 def collect(data, sectors, years, progress=print):
     dates, syms, C, Cf, DV, bench, sect = build(data, sectors)
+    Hf, Lf = _aligned(data, syms, dates, "h"), _aligned(data, syms, dates, "l")
     T = len(dates)
     spy = bench["SPY"]
     start = max(260, T - int(years * 252) - HOLD - 1)
     ts = list(range(start, T - HOLD - 1, STEP))
     rows = []
     for n, t in enumerate(ts):
-        elig, X, mkt = features_at(t, C, Cf, DV, spy)
+        elig, X, mkt = features_at(t, C, Cf, DV, spy, Hf, Lf)
         fwd, good = outcome(t, Cf)
         idx = np.where(elig)[0]
         if len(idx) < 30:
@@ -144,7 +227,10 @@ def fit_logit(A, y, l2=1.0, iters=25):
         z = np.clip(A @ w, -30, 30)
         p = 1 / (1 + np.exp(-z))
         g = A.T @ (p - y) + l2 * np.r_[0, w[1:]]
-        H = (A * (p * (1 - p))[:, None]).T @ A + l2 * np.diag(np.r_[0, np.ones(len(w) - 1)])
+        H = l2 * np.diag(np.r_[0, np.ones(len(w) - 1)])
+        for i in range(0, len(A), 20_000):                 # in chunks: keeps memory low
+            a = A[i:i + 20_000]
+            H += (a * (p[i:i + 20_000] * (1 - p[i:i + 20_000]))[:, None]).T @ a
         step = np.linalg.solve(H, g)
         w -= step
         if np.abs(step).max() < 1e-6:
@@ -152,7 +238,7 @@ def fit_logit(A, y, l2=1.0, iters=25):
     return w
 
 
-def _stack(rows, cap=200_000, seed=0):
+def _stack(rows, cap=100_000, seed=0):
     """Training matrix, thinned evenly across weeks so it fits a 1GB server."""
     rng = np.random.default_rng(seed)
     frac = min(1.0, cap / max(sum(len(r["good"]) for r in rows), 1))
@@ -161,7 +247,7 @@ def _stack(rows, cap=200_000, seed=0):
         keep = rng.random(len(r["good"])) < frac
         A.append(design(r["X"][keep], r["mkt"]))
         y.append(r["good"][keep])
-    return np.vstack(A), np.concatenate(y).astype(float)
+    return np.vstack(A), np.concatenate(y).astype(float)  # float64, ~75MB at the cap
 
 
 def walk_forward(rows, test_years=TEST_YEARS):

@@ -77,3 +77,24 @@ def test_finds_planted_pattern_and_rejects_noise():
             assert t["hit_luck"] >= .95 and t["picked_hit"] > t["base_hit"] + .15
         else:
             assert "did not hold up" in " ".join(s["verdict"]) or t["hit_luck"] < .95
+
+
+def test_indicators_match_hand_values():
+    T = 200
+    c = np.linspace(50, 100, T)[None, :].astype(np.float32)               # steady rise
+    ind = p.indicators_at(T - 1, c, c * 1.01, c * 0.99, np.full((1, T), 1e7, np.float32))
+    assert ind["rsi"][0] > 99                                               # never a down day
+    assert ind["ema9_21"][0] > 0 and ind["macd"][0] > 0
+    assert ind["adx"][0] > 50 and ind["di"][0] > 0                         # strong uptrend
+    assert abs(ind["obv"][0] - 1) < 1e-9                                    # every day up
+    assert 0.75 < ind["stoch"][0] <= 1.0
+    z = np.r_[np.linspace(100, 50, 100), np.linspace(50, 51, 100)][None, :].astype(np.float32)
+    ind = p.indicators_at(T - 1, z, z, z, np.full((1, T), 1e7, np.float32))
+    assert ind["bbw"][0] < 0.05                                            # flat: tight bands
+
+
+def test_rsi_wilder_known_value():
+    # alternating +1/-1 moves: average gain == average loss -> RSI 50
+    c = (100 + (np.arange(200) % 2)).astype(np.float32)[None, :]
+    ind = p.indicators_at(199, c, c, c, np.full((1, 200), 1e7, np.float32))
+    assert 45 < ind["rsi"][0] < 55
