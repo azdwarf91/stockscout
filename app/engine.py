@@ -803,9 +803,10 @@ class Engine:
                           "target": i["target"], "entry": "day"}
             ctx = self.trade_context(sym)
             # Claude's review sets this order's buy zone; the top 10 card's zone can be a day old
-            if i.get("entry_high"):
-                ctx["plan"] = dict(ctx.get("plan") or {}, entry_low=i.get("entry_low") or i["entry_high"],
-                                   entry_high=max(i["entry_high"], params["limit"]))
+            top = i.get("entry_high") or i.get("entry")
+            if top:
+                ctx["plan"] = dict(ctx.get("plan") or {}, entry_low=i.get("entry_low") or top,
+                                   entry_high=max(top, params["limit"]))
             pv = trading.preview(self.alpaca, params, ctx)
             bad = pv["errors"] + [w for w in pv["warnings"] if any(b in w for b in self.AUTO_BLOCK)]
             if bad and all("Stop is only" in b for b in bad):

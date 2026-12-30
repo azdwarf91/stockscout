@@ -725,3 +725,27 @@ def test_auto_place_takes_another_pass_after_arming(monkeypatch, tmp_path):
     monkeypatch.setattr(e, "price_now", lambda s: {"TENB": 59.3, "CMBT": 21.55}[s])
     assert e.auto_place("2026-12-29") == ["TENB", "CMBT"]
     assert e.meta["auto_buys"]["2026-12-29"] == ["TENB", "CMBT"] and len(calls) == 3
+
+
+def test_auto_place_uses_the_reviews_buy_zone(monkeypatch, tmp_path):
+    import app.engine as eng
+    from app import config, trading
+    e = make_engine()
+    for k, v in {"AUTO_BUY": True, "TRADING_ENABLED": True, "ALPACA_KEY_ID": "k", "TRADING_MODE": "paper",
+                 "ARM_ORDERS": True, "ARM_PCT": 2.0, "AUTO_BUY_MAX_PER_DAY": 3, "DATA_DIR": str(tmp_path)}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(e, "_save_json", lambda *a: None)
+    tenb = {"symbol": "TENB", "shares": 1, "entry": 59.50, "entry_low": 57.50, "stop": 54.90, "target": 68.50,
+            "review": {"decision": "wait", "wait_limit": 59.50, "wait_until": "2027-01-04"}}
+    monkeypatch.setattr(eng.trading, "portfolio", lambda b: {"positions": [], "pending": []})
+    monkeypatch.setattr(eng.sizing, "buy_plan", lambda pf, st, pr: {"items": [] if trading.load_armed() else [tenb]})
+    seen = []
+    def preview(b, p, ctx):
+        seen.append(ctx["plan"]["entry_high"])
+        return {"ok": True, "errors": [], "warnings": [], "numbers": {}}
+    monkeypatch.setattr(eng.trading, "preview", preview)
+    monkeypatch.setattr(e, "_trade_context", lambda s: {"plan": {"entry_low": 55.42, "entry_high": 58.23}})
+    monkeypatch.setattr(eng.exits, "remember_plan", lambda s, c: None)
+    monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
+    monkeypatch.setattr(e, "price_now", lambda s: 63.16)
+    assert e.auto_place("2026-12-30") == ["TENB"] and seen == [59.50]
