@@ -42,6 +42,16 @@ def test_compare_sets():
         assert all(a.get("rr_now") for a in c["candidates"])
 
 
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _no_vol_filter(monkeypatch):
+    """These tests check the swap logic; the volatility filter has its own test."""
+    from app import config
+    monkeypatch.setattr(config, "VOL_CUT_PCT", 1.0)
+
+
 def pytest_approx(x):
     import pytest
     return pytest.approx(x, rel=0.02)

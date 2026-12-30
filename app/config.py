@@ -62,6 +62,10 @@ MIN_REWARD_RISK = _f("MIN_REWARD_RISK", 1.8)   # at the actual buy price (top of
 MIN_STOP_ATR = _f("MIN_STOP_ATR", 1.5)         # stop at least this many average daily ranges below the buy price
 MIN_PRICE = _f("MIN_PRICE", 5.0)
 MIN_DOLLAR_VOLUME = _f("MIN_DOLLAR_VOLUME", 20_000_000)   # 20-day average
+# Skip the most volatile stocks (by ATR as % of price) when picking: the most volatile 20% produced
+# far fewer steady winners in the 6-year pattern study (17% vs 28%), in both older and newer years.
+# 0.8 keeps the calmest 80%; 1.0 turns it off. Since 2026-12-30.
+VOL_CUT_PCT = _f("VOL_CUT_PCT", 0.8)
 MIN_MARKET_CAP_M = _f("MIN_MARKET_CAP_M", 1000)           # in $ millions
 ALLOWED_TYPES = [t.strip() for t in _s("ALLOWED_TYPES", "Common Stock,REIT").split(",") if t.strip()]
 ALLOWED_EXCHANGES = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS"}

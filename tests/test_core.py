@@ -95,3 +95,13 @@ def test_core_buys_with_cash_of_armed_orders(monkeypatch):
         def open_orders(self): return []
     e.alpaca = B()
     assert e.rebalance_core(True) == 199.0      # 300 − 50 (live SLDE order) − 50 reserve − 1; armed AXGN not held back
+
+
+def test_drop_most_volatile_keeps_calmest_80_percent():
+    from app import scoring
+    rows = [{"symbol": f"S{i}", "f": {"atr_pct": i / 1000}} for i in range(100)]
+    kept = scoring.drop_most_volatile(rows, 0.8)
+    assert len(kept) == 80 and max(r["f"]["atr_pct"] for r in kept) <= 0.0792 + 1e-9
+    assert [r["symbol"] for r in kept] == [f"S{i}" for i in range(80)]          # order kept
+    assert scoring.drop_most_volatile(rows, 1.0) == rows                         # off switch
+    assert scoring.drop_most_volatile(rows[:10], 0.8) == rows[:10]               # too few to judge

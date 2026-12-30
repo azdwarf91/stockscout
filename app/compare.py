@@ -78,7 +78,7 @@ def build(engine, positions):
         peers = []
         taken = held | {v["symbol"] for v in vetted}
         if sector:
-            for r in rows:                       # rows are sorted best score first
+            for r in scoring.drop_most_volatile(rows):   # sorted best score first; calmest 80% only
                 if r.get("sector") == sector and r["symbol"] not in taken:
                     plan = r.get("plan") or scoring.levels(r["f"])
                     m = _metrics(r["symbol"], r["f"], r["score"], plan, plan["stop"], plan["target"],

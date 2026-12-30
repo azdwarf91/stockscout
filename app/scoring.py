@@ -156,6 +156,16 @@ def score(rows, earnings_soon=frozenset()):
     return rows
 
 
+def drop_most_volatile(rows, keep=None):
+    """Rows without the most volatile ones (ATR % of price above the keep-th percentile of all rows)."""
+    keep = config.VOL_CUT_PCT if keep is None else keep
+    vals = [r["f"].get("atr_pct") for r in rows if r["f"].get("atr_pct") is not None]
+    if keep >= 1 or len(vals) < 20:
+        return rows
+    cut = float(np.quantile(vals, keep))
+    return [r for r in rows if (r["f"].get("atr_pct") or 0) <= cut]
+
+
 def pick_with_sector_cap(rows, n, max_per_sector=None):
     max_per_sector = max_per_sector or config.MAX_PER_SECTOR
     out, counts = [], {}

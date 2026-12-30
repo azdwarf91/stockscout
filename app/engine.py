@@ -331,12 +331,13 @@ class Engine:
         self.feat_cache = {r["symbol"]: r["f"] for r in rows}
         scoring.score(rows, self.earnings_soon())
         self.scored_rows = rows
-        for r in rows[:80]:
+        calm = scoring.drop_most_volatile(rows)
+        for r in rows[:80] + calm[:80]:
             r["plan"] = scoring.levels(r["f"])
-        self.shortlist = scoring.pick_with_sector_cap(rows, config.SHORTLIST_N)
+        self.shortlist = scoring.pick_with_sector_cap(calm, config.SHORTLIST_N)
         by_sym = {r["symbol"]: r for r in rows}
 
-        quant = [self._row_out(r) for r in scoring.pick_with_sector_cap(rows, 40)]
+        quant = [self._row_out(r) for r in scoring.pick_with_sector_cap(calm, 40)]
 
         # refresh live numbers on the current picks
         picks = self.state.get("picks", [])
