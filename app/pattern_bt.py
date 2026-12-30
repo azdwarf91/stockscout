@@ -169,7 +169,8 @@ def features_at(t, C, Cf, DV, spy, Hf=None, Lf=None):
 
 def outcome(t, Cf):
     """Next-month result for every stock bought at the close of day t."""
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)   # stocks not trading that month: no price path
         p0 = Cf[:, t].astype(float)
         path = Cf[:, t + 1:t + HOLD + 1].astype(float) / p0[:, None] - 1
         fwd = path[:, -1]
