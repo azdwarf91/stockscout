@@ -749,3 +749,12 @@ def test_auto_place_uses_the_reviews_buy_zone(monkeypatch, tmp_path):
     monkeypatch.setattr(eng.alerts, "send", lambda *a, **k: None)
     monkeypatch.setattr(e, "price_now", lambda s: 63.16)
     assert e.auto_place("2026-12-30") == ["TENB"] and seen == [59.50]
+
+
+def test_stale_market_note():
+    from app.engine import stale_market_note
+    assert stale_market_note({"market_note": "SPY is in an uptrend", "market_note_regime": "uptrend"}, "downtrend")
+    assert not stale_market_note({"market_note": "SPY is in an uptrend", "market_note_regime": "uptrend"}, "uptrend")
+    assert stale_market_note({"market_note": "SPY is in an uptrend, above its averages"}, "downtrend")   # old note
+    assert not stale_market_note({"market_note": "A downtrend: breakouts fail more often"}, "downtrend")
+    assert not stale_market_note({"market_note": ""}, "downtrend")

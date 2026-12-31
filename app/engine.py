@@ -36,6 +36,19 @@ def parse_ts(s):
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+
+def stale_market_note(state, level):
+    """True when the AI's one-line market note was written for a different market condition than now
+    (e.g. it says "uptrend" after the S&P 500 entered a downtrend). Such a note is hidden from the
+    page and from later AI prompts until the next write-up."""
+    note = state.get("market_note") or ""
+    if not note or not level:
+        return False
+    written_for = state.get("market_note_regime")
+    if written_for:
+        return written_for != level
+    return level not in note.lower()          # notes from before the condition was recorded
+
 class Engine:
     def __init__(self, alpaca=None, finnhub=None, ai_runner=None, sec=None, claude_runner=None):
         self.alpaca = alpaca or Alpaca()
@@ -360,8 +373,11 @@ class Engine:
         self.meta["last_scan"] = iso(now_utc())
         new_rg = scoring.regime(spy)
         self._regime_alert((self.state.get("regime") or {}).get("level"), (new_rg or {}).get("level"))
+        extra = {}
+        if stale_market_note(self.state, (new_rg or {}).get("level")):
+            extra = {"market_note": "", "market_note_at": None}   # written for a market that has since changed
         self._publish(quant=quant, picks=picks, picks_source=source,
-                      spy=self._spy_out(spy), universe_count=len(rows), regime=new_rg)
+                      spy=self._spy_out(spy), universe_count=len(rows), regime=new_rg, **extra)
         self._status(last_scan=self.meta["last_scan"], snapshot_feed=self.alpaca.snapshot_feed)
         log.info("scan done: %d scored, top: %s", len(rows),
                  ", ".join(r["symbol"] for r in self.shortlist[:10]))
@@ -493,7 +509,8 @@ class Engine:
         self.meta["last_ai"] = iso(now_utc())
         self._save_json("meta.json", self.meta)
         self._publish(picks=picks, picks_source="ai", market_note=res.get("market_note", ""),
-                      market_note_at=self.meta["last_ai"])
+                      market_note_at=self.meta["last_ai"],
+                      market_note_regime=(self.state.get("regime") or {}).get("level"))
         self._status(last_ai=self.meta["last_ai"], ai_note=None, ai_model=config.ANTHROPIC_MODEL,
                      ai_usage=res.get("usage"))
         log.info("AI picks: %s", ", ".join(p["symbol"] for p in picks))
